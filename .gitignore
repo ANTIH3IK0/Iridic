@@ -1,9 +1,9 @@
 # Dependencies
-node_modules/
+# node_modules/
 
 # Build & internal directories
 _internal/
-dist/
+# dist/
 
 # Specific kernel build scripts
 kernel/build.ps1
@@ -14,3 +14,5 @@ package-lock.json
 .DS_Store
 Thumbs.db
 .env
+
+node_modules/
