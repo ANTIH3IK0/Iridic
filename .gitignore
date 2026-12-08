@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Build & internal directories
+_internal/
+dist/
+
+# Specific kernel build scripts
+kernel/build.ps1
+kernel/build.sh
+package-lock.json
+
+# Optional: common OS & environment files
+.DS_Store
+Thumbs.db
+.env

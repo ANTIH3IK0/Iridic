@@ -1,0 +1,26 @@
+{
+  "name": "iridic",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/desktop/electron_main.js",
+  "exports": {
+    ".": "./dist/bridge/index.js"
+  },
+  "scripts": {
+    "build:ts": "tsc -p tsconfig.json",
+    "desktop": "electron .",
+    "pack": "node cli/pack_desktop.mjs"
+  },
+  "dependencies": {
+    "three": "^0.170.0",
+    "webgpu": "^0.6.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/three": "^0.170.0",
+    "@webgpu/types": "^0.1.74",
+    "electron": "^45.6.1",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.0"
+  }
+}
