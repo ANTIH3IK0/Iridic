@@ -2,8 +2,16 @@ import { BackendMode, IridicKernel } from "../bridge/index.js";
 import type { IridicComponent } from "./component.js";
 import { IridicNode } from "./node.js";
 import { ReactiveProp, Signal } from "./signals.js";
+export interface IridicThemeColors {
+    bg: string;
+    surface: string;
+    border: string;
+    text: string;
+    accent: string;
+    [key: string]: string;
+}
 export declare const IridicTheme: {
-    colors: Record<string, string>;
+    colors: IridicThemeColors;
     fonts: {
         sans: string;
         mono: string;
@@ -26,6 +34,7 @@ export interface IridicAppOptions {
     backend?: BackendMode;
     container?: HTMLElement;
     clearColor?: string;
+    theme?: Partial<IridicThemeColors>;
     seo?: SeoMetaOptions;
 }
 export interface IridicStats {
@@ -182,6 +191,7 @@ export declare class IridicApp {
     private readonly canvas2d;
     private readonly ctx2d;
     private readonly domLayer;
+    private clearColor;
     private threeRenderer;
     private readonly threeEntries;
     private rootNodes;
@@ -198,6 +208,8 @@ export declare class IridicApp {
     private seoDirty;
     private lastKnownNodeCount;
     private constructor();
+    setClearColor(color: string): void;
+    setTheme(colors: Partial<IridicThemeColors>): void;
     private ensureSelectionStyles;
     isSeoEnabled(): boolean;
     markSeoDirty(): void;

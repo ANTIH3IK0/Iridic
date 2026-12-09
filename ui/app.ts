@@ -19,8 +19,17 @@ import {
 /* ============================================================================
  * THEME & COLOR HELPERS
  * ========================================================================== */
+export interface IridicThemeColors {
+  bg: string;
+  surface: string;
+  border: string;
+  text: string;
+  accent: string;
+  [key: string]: string;
+}
+
 export const IridicTheme: {
-  colors: Record<string, string>;
+  colors: IridicThemeColors;
   fonts: { sans: string; mono: string };
 } = (PrimitivesMod as any).IridicTheme ?? {
   colors: {
@@ -38,19 +47,22 @@ export const IridicTheme: {
 
 function getDefaultTextColor(): string {
   const c = IridicTheme?.colors ?? {};
-  return (
-    c.text ||
-    c.fg ||
-    c.foreground ||
-    c.textPrimary ||
-    c.primary ||
-    "#8d8d8d"
-  );
+  return c.text || c.fg || c.foreground || c.textPrimary || c.primary || "#8d8d8d";
 }
 
 function getDefaultAccentColor(): string {
   const c = IridicTheme?.colors ?? {};
   return c.accent || c.primary || c.border || "#8d8d8d";
+}
+
+function getDefaultSurfaceColor(): string {
+  const c = IridicTheme?.colors ?? {};
+  return c.surface || c.bg || "#000000";
+}
+
+function getDefaultBorderColor(): string {
+  const c = IridicTheme?.colors ?? {};
+  return c.border || c.accent || "#8d8d8d";
 }
 
 function isDarkOrTransparentHex(color: string): boolean {
@@ -125,6 +137,7 @@ export interface IridicAppOptions {
   backend?: BackendMode;
   container?: HTMLElement;
   clearColor?: string;
+  theme?: Partial<IridicThemeColors>;
   seo?: SeoMetaOptions;
 }
 
@@ -366,10 +379,6 @@ function hasInteractiveControlAncestor(node: IridicNode): boolean {
   return false;
 }
 
-/**
- * Keeps root sentinel node 0 anchored at (0, 0) so child offsets resolve
- * accurately, while ensuring node 0 itself has zero dimensions and zero fill.
- */
 function pinRootOrigin(kernel: IridicKernel): void {
   const soa = kernel.soa as Record<string, any>;
   if (!soa) return;
@@ -668,7 +677,7 @@ function attachTextDomLayer(
 
     bindProp(node, options.color, fallbackTextColor, (col) => {
       if ((node as any).__seoSelectable) {
-        el.style.color = col && col.trim() ? col : fallbackTextColor;
+        el.style.color = col && col.trim() ? col : getDefaultTextColor();
       }
     });
   } else {
@@ -875,7 +884,7 @@ function createStyledNode(
     node.canvasPainter = (c, b, t) => {
       if (prevPainter) prevPainter(c, b, t);
       const bw = peekProp(props.borderWidth, 1);
-      const bc = peekProp(props.borderColor, IridicTheme.colors.border || "#8d8d8d");
+      const bc = peekProp(props.borderColor, getDefaultBorderColor());
       const rad = peekProp(props.radius, 0);
       if (bw > 0 && b.w > 0 && b.h > 0) {
         c.save();
@@ -904,28 +913,11 @@ function createStyledNode(
   if (props.onWheel) (node as any).onWheel = props.onWheel;
 
   if (layoutMode !== "none") {
-    const gap = props.gap ?? 0;
-    const prevBefore = (node as any).onBeforeLayout as (() => void) | undefined;
-    (node as any).onBeforeLayout = () => {
-      if (prevBefore) prevBefore();
-      let cursor = 0;
-      for (const child of node.children) {
-        const cid = child.id;
-        if (layoutMode === "row") {
-          const baseX = soa.offsetX[cid] || 0;
-          if (cursor > 0 || baseX === 0) {
-            soa.offsetX[cid] = cursor;
-          }
-          cursor = (soa.offsetX[cid] || 0) + (soa.width[cid] || 0) + gap;
-        } else {
-          const baseY = soa.offsetY[cid] || 0;
-          if (cursor > 0 || baseY === 0) {
-            soa.offsetY[cid] = cursor;
-          }
-          cursor = (soa.offsetY[cid] || 0) + (soa.height[cid] || 0) + gap;
-        }
-      }
-    };
+    (node as any).__layoutMode = layoutMode;
+    (node as any).__layoutGap = props.gap ?? 0;
+    (node as any).__hasExplicitW = props.width !== undefined;
+    (node as any).__hasExplicitH = props.height !== undefined;
+    (node as any).__isLayoutContainer = true;
   }
 
   if (children) {
@@ -1016,6 +1008,28 @@ export const ui = {
       seoText: undefined,
       bg: props.bg ?? "#00000000",
     });
+
+    if (props.wrap && props.height === undefined) {
+      const kernel = requireKernel();
+      const charW = props.mono ? size * 0.61 : size * 0.54;
+      const lineH = Math.ceil(size * 1.45);
+      const stopWrapMeasure = effect(() => {
+        const txt = String(readProp(props.text, ""));
+        const w = Math.max(48, readProp(props.width, 260));
+        const charsPerLine = Math.max(8, Math.floor(w / Math.max(4, charW)));
+        const paragraphs = txt.split("\n");
+        let lines = 0;
+        for (const p of paragraphs) {
+          lines += Math.max(1, Math.ceil(p.length / charsPerLine));
+        }
+        kernel.soa.height[node.id] = Math.max(18, lines * lineH);
+      });
+      const prevDispose = node.dispose.bind(node);
+      node.dispose = () => {
+        stopWrapMeasure();
+        prevDispose();
+      };
+    }
 
     attachTextDomLayer(node, {
       enabled: props.seo,
@@ -1122,7 +1136,7 @@ export const ui = {
     return createStyledNode({
       width: props.vertical ? 1 : (props.width ?? 100),
       height: props.vertical ? (props.height ?? 100) : 1,
-      bg: props.color ?? IridicTheme.colors.border ?? "#8d8d8d",
+      bg: props.color ?? getDefaultBorderColor(),
       radius: 0,
       ...props,
     });
@@ -1134,8 +1148,8 @@ export const ui = {
     const node = createStyledNode({
       width: props.width ?? 96,
       height: props.height ?? 30,
-      bg: props.bg ?? IridicTheme.colors.surface ?? "#000000",
-      borderColor: props.borderColor ?? IridicTheme.colors.border ?? "#8d8d8d",
+      bg: props.bg ?? getDefaultSurfaceColor(),
+      borderColor: props.borderColor ?? getDefaultBorderColor(),
       borderWidth: props.borderWidth ?? 1,
       interactive: true,
       ...props,
@@ -1165,7 +1179,7 @@ export const ui = {
         if (prevPainter) prevPainter(c, b, t);
         const txt = peekProp(props.label ?? props.text, "");
         c.save();
-        c.fillStyle = peekProp(props.color, defaultCol);
+        c.fillStyle = peekProp(props.color, getDefaultTextColor());
         c.font = `700 10px ${IridicTheme.fonts.mono}`;
         c.textAlign = "center";
         c.textBaseline = "middle";
@@ -1180,8 +1194,8 @@ export const ui = {
     const isSelectable = props.selectable ?? false;
     const defaultAccent = getDefaultAccentColor();
     const node = createStyledNode({
-      width: props.width ?? 140,
-      height: props.height ?? 28,
+      width: props.width ?? 180,
+      height: props.height ?? 26,
       bg: "#00000000",
       interactive: true,
       onClick: (ev) => {
@@ -1212,15 +1226,16 @@ export const ui = {
 
     node.canvasPainter = (c, b) => {
       const on = props.checked.peek();
-      const accent = peekProp(props.accent, defaultAccent);
+      const accent = peekProp(props.accent, getDefaultAccentColor());
+      const bg = getDefaultSurfaceColor();
       c.save();
-      c.fillStyle = on ? accent : "#000000";
-      c.fillRect(b.x, b.y + 4, 36, 20);
+      c.fillStyle = on ? accent : bg;
+      c.fillRect(b.x, b.y + 3, 36, 20);
       c.strokeStyle = accent;
       c.lineWidth = 1;
-      c.strokeRect(b.x, b.y + 4, 36, 20);
-      c.fillStyle = on ? "#000000" : accent;
-      c.fillRect(on ? b.x + 20 : b.x + 4, b.y + 8, 12, 12);
+      c.strokeRect(b.x, b.y + 3, 36, 20);
+      c.fillStyle = on ? bg : accent;
+      c.fillRect(on ? b.x + 20 : b.x + 4, b.y + 7, 12, 12);
       const lbl = peekProp(props.label, "");
       if (lbl) {
         c.fillStyle = accent;
@@ -1272,7 +1287,7 @@ export const ui = {
     (node as any).__isInteractiveControl = true;
 
     node.canvasPainter = (c, b) => {
-      const accent = peekProp(props.accent, defaultAccent);
+      const accent = peekProp(props.accent, getDefaultAccentColor());
       const norm = (props.value.peek() - min) / Math.max(1e-6, max - min);
       const trackY = b.y + b.h * 0.5 - 2;
       c.save();
@@ -1301,9 +1316,9 @@ export const ui = {
     el.style.padding = "0 8px";
     el.style.fontFamily = IridicTheme.fonts.mono;
     el.style.fontSize = "11px";
-    el.style.backgroundColor = peekProp(props.bg, "#000000");
-    el.style.color = peekProp(props.color, "#d4d4d4");
-    el.style.border = `1px solid ${peekProp(props.borderColor, "#8d8d8d")}`;
+    el.style.backgroundColor = peekProp(props.bg, getDefaultSurfaceColor());
+    el.style.color = peekProp(props.color, getDefaultTextColor());
+    el.style.border = `1px solid ${peekProp(props.borderColor, getDefaultBorderColor())}`;
     el.style.borderRadius = `${peekProp(props.radius, 0)}px`;
     el.addEventListener("input", () => {
       props.value.set(el.value);
@@ -1312,8 +1327,8 @@ export const ui = {
     const node = createStyledNode({
       width: props.width ?? 180,
       height: props.height ?? 30,
-      bg: props.bg ?? "#000000",
-      borderColor: props.borderColor ?? "#8d8d8d",
+      bg: props.bg ?? getDefaultSurfaceColor(),
+      borderColor: props.borderColor ?? getDefaultBorderColor(),
       borderWidth: 1,
       ...props,
     });
@@ -1359,8 +1374,8 @@ export const ui = {
       {
         width: props.width ?? 420,
         height: props.height ?? 240,
-        bg: props.bg ?? "#000000",
-        borderColor: props.borderColor ?? "#8d8d8d",
+        bg: props.bg ?? getDefaultSurfaceColor(),
+        borderColor: props.borderColor ?? getDefaultBorderColor(),
         borderWidth: 1,
         visible: props.open,
         seoTag: props.seoTag ?? "aside",
@@ -1507,6 +1522,7 @@ export class IridicApp {
   private readonly canvas2d: HTMLCanvasElement;
   private readonly ctx2d: CanvasRenderingContext2D;
   private readonly domLayer: HTMLDivElement;
+  private clearColor: string;
 
   private threeRenderer: THREE.WebGLRenderer | null = null;
   private readonly threeEntries = new Map<number, ActiveThreeEntry>();
@@ -1534,6 +1550,11 @@ export class IridicApp {
     activeAppInstance = this;
     this.seoEnabled = options.seo?.enabled !== false;
 
+    if (options.theme) {
+      Object.assign(IridicTheme.colors, options.theme);
+    }
+    this.clearColor = options.clearColor ?? getDefaultSurfaceColor();
+
     pinRootOrigin(this.kernel);
 
     this.stats = signal<IridicStats>({
@@ -1556,7 +1577,7 @@ export class IridicApp {
       document.body.style.width = "100%";
       document.body.style.height = "100%";
       document.body.style.overflow = "hidden";
-      document.body.style.background = options.clearColor ?? "#000000";
+      document.body.style.background = this.clearColor;
     }
 
     const createLayerCanvas = (zIndex: number, pointerEvents: string) => {
@@ -1618,6 +1639,21 @@ export class IridicApp {
     this.bindInputListeners();
     this.handleResize();
     window.addEventListener("resize", this.handleResize);
+  }
+
+  public setClearColor(color: string): void {
+    this.clearColor = color;
+    if (this.host === document.body) {
+      document.body.style.background = color;
+    }
+  }
+
+  public setTheme(colors: Partial<IridicThemeColors>): void {
+    Object.assign(IridicTheme.colors, colors);
+    this.seoLayer.style.color = getDefaultTextColor();
+    if (colors.bg) {
+      this.setClearColor(colors.bg);
+    }
   }
 
   private ensureSelectionStyles(bg: string, color: string): void {
@@ -2196,7 +2232,7 @@ export class IridicApp {
         }
       }
 
-      // 1. Component per-frame controllers & pre-layout hooks
+      // 1. Component per-frame controllers & bottom-up container layout pass
       this.runTreePrePass(dt, elapsed);
 
       // 2. C++20 O(N) DAG Layout Pass
@@ -2233,7 +2269,6 @@ export class IridicApp {
         this.lastVisibleNodeCount = stepVis;
       }
 
-      // Keep sentinel node 0 anchored at (0, 0) with zero size/fill
       pinRootOrigin(this.kernel);
 
       // 5. Render Plane 0 (WebGPU / SoA), Plane 1 (Three.js), Plane 2 (Canvas2D), Plane 3 (DOM), Plane 4 (Selectable Text)
@@ -2299,6 +2334,8 @@ export class IridicApp {
   }
 
   private runTreePrePass(dt: number, elapsed: number): void {
+    const { soa } = this.kernel;
+
     const visit = (node: IridicNode) => {
       const n = node as any;
       if (typeof n.runFrame === "function") n.runFrame(dt, elapsed);
@@ -2306,10 +2343,49 @@ export class IridicApp {
 
       if (typeof n.onBeforeLayout === "function") n.onBeforeLayout();
 
+      // Measure & position children bottom-up so nested rows/cols report exact bounds
       for (const child of node.children) {
         visit(child);
       }
+
+      const mode = n.__layoutMode as "row" | "col" | undefined;
+      if (mode) {
+        const gap = (n.__layoutGap as number) ?? 0;
+        let cursor = 0;
+        let maxCross = 0;
+        let count = 0;
+
+        for (const child of node.children) {
+          const cid = child.id;
+          if ((soa.flags[cid] & NodeFlags.VISIBLE) === 0) continue;
+
+          if (mode === "row") {
+            soa.offsetX[cid] = cursor;
+            const cw = Math.max(0, soa.width[cid] || 0);
+            const ch = Math.max(0, soa.height[cid] || 0);
+            cursor += cw + gap;
+            if (ch > maxCross) maxCross = ch;
+          } else {
+            soa.offsetY[cid] = cursor;
+            const cw = Math.max(0, soa.width[cid] || 0);
+            const ch = Math.max(0, soa.height[cid] || 0);
+            cursor += ch + gap;
+            if (cw > maxCross) maxCross = cw;
+          }
+          count += 1;
+        }
+
+        const mainSpan = count > 0 ? Math.max(0, cursor - gap) : 0;
+        if (mode === "row") {
+          if (!n.__hasExplicitW) soa.width[node.id] = mainSpan;
+          if (!n.__hasExplicitH) soa.height[node.id] = maxCross;
+        } else {
+          if (!n.__hasExplicitW) soa.width[node.id] = maxCross;
+          if (!n.__hasExplicitH) soa.height[node.id] = mainSpan;
+        }
+      }
     };
+
     for (const root of this.rootNodes) visit(root);
   }
 
@@ -2324,6 +2400,23 @@ export class IridicApp {
         soa.posX[node.id] = cx;
         soa.posY[node.id] = cy;
       }
+
+      // Keep row/col children strictly aligned to parent screen position
+      const mode = (node as any).__layoutMode as "row" | "col" | undefined;
+      if (mode) {
+        const px = soa.posX[node.id];
+        const py = soa.posY[node.id];
+        for (const child of node.children) {
+          const cid = child.id;
+          if ((soa.flags[cid] & NodeFlags.SPRING_ACTIVE) === 0) {
+            soa.posX[cid] = px + (soa.offsetX[cid] || 0);
+            soa.posY[cid] = py + (soa.offsetY[cid] || 0);
+            soa.targetX[cid] = soa.posX[cid];
+            soa.targetY[cid] = soa.posY[cid];
+          }
+        }
+      }
+
       if (node.onAfterLayout) node.onAfterLayout();
       for (const child of node.children) visit(child);
     };
@@ -2354,7 +2447,7 @@ export class IridicApp {
 
     ctx.save();
     ctx.scale(dpr, dpr);
-    ctx.fillStyle = "#000000";
+    ctx.fillStyle = this.clearColor;
     ctx.fillRect(0, 0, w, h);
 
     const { soa } = this.kernel;

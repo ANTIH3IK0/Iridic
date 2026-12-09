@@ -1,1703 +1,667 @@
-import * as THREE from "three";
-import { AnchorFlags, BackendMode, NodeFlags } from "../bridge/index.js";
+import { AnchorFlags } from "../bridge/index.js";
 import {
-  iridicDesktop,
-  type SystemTelemetry,
-} from "../desktop/desktop_api.js";
-import { DesktopTitleBar } from "../desktop/titlebar.js";
-import {
-  computed,
-  createContextKey,
-  defineBehavior,
-  defineComponent,
-  getComponentHandle,
   IridicApp,
-  IridicTheme,
-  ReactiveProp,
-  ReadonlySignal,
-  resolveColor,
-  Signal,
+  ui,
   signal,
+  computed,
+  effect,
+  IridicTheme,
 } from "../ui/index.js";
+import { createExampleTheme, DARK_COLORS } from "./theme.js";
 
-/* ============================================================================
- * STRICT TWO-COLOR SYSTEM (#000000 & #8d8d8d ONLY) + ZERO ROUNDING
- * ========================================================================== */
-const C = {
-  black: "#000000",
-  grey: "#8d8d8d",
-  clear: "#00000000",
-  greyAlpha12: "rgba(141, 141, 141, 0.12)",
-  greyAlpha25: "rgba(141, 141, 141, 0.25)",
-  greyAlpha45: "rgba(141, 141, 141, 0.45)",
-  hexBlack: 0x000000,
-  hexGrey: 0x8d8d8d,
-} as const;
-
-type SwarmMode = "LATTICE" | "HELIX" | "VORTEX" | "SINGULARITY";
-type MeshKind = "MONOLITH" | "KNOT" | "GYRO" | "CRYSTAL";
-type CameraPreset = "FREE" | "ISO" | "TOP" | "MACRO";
-
-/* ============================================================================
- * HIERARCHICAL CONTEXT DI & COMPOSABLE BEHAVIORS
- * ========================================================================== */
-interface WorkstationBus {
-  shockPulse: Signal<number>;
-  vecX: Signal<number>;
-  vecY: Signal<number>;
+interface CadNode {
+  id: number;
+  label: string;
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  vx: number;
+  vy: number;
+  w: number;
+  h: number;
 }
 
-const WorkstationBusKey = createContextKey<WorkstationBus>("WorkstationBus");
+interface CadEdge {
+  from: number;
+  to: number;
+}
 
-/** Reusable behavior: exponential decay of a pulse signal on every frame */
-const usePulseDecay = defineBehavior<{
-  pulse: Signal<number>;
-  rate?: number;
-}>((ctx, opts) => {
-  const rate = opts.rate ?? 1.8;
-  ctx.onFrame((dt) => {
-    const cur = opts.pulse.peek();
-    if (cur > 0.001) {
-      opts.pulse.set(Math.max(0, cur - dt * rate));
-    }
+export async function mountDemoApp(): Promise<IridicApp> {
+  const theme = createExampleTheme("dark");
+  const { colors } = theme;
+
+  const app = await IridicApp.create({
+    maxNodes: 32768,
+    clearColor: DARK_COLORS.bg,
+    theme: DARK_COLORS,
+    seo: {
+      title: "Iridic — Interactive CAD Node-Graph Workbench",
+      description: "Zero-VDOM spatial node editor with orthogonal CAD routing, spring scatter physics, and sharp monochrome styling.",
+      selectionBg: "rgba(141, 141, 141, 0.35)",
+      selectionColor: "#000000",
+    },
   });
-});
 
-interface InertialOrbitState {
-  yaw: number;
-  pitch: number;
-  velYaw: number;
-  velPitch: number;
-  zoom: number;
-  dragging: boolean;
-  downX: number;
-  downY: number;
-  lastX: number;
-  lastY: number;
-}
+  let nextEntityId = 5;
+  const nodes: CadNode[] = [
+    { id: 1, label: "KERNEL_SOA", x: 140, y: 120, tx: 140, ty: 120, vx: 0, vy: 0, w: 132, h: 48 },
+    { id: 2, label: "DAG_LAYOUT", x: 360, y: 96, tx: 360, ty: 96, vx: 0, vy: 0, w: 132, h: 48 },
+    { id: 3, label: "SIMD_SPRING", x: 360, y: 240, tx: 360, ty: 240, vx: 0, vy: 0, w: 132, h: 48 },
+    { id: 4, label: "WEBGPU_SSBO", x: 140, y: 264, tx: 140, ty: 264, vx: 0, vy: 0, w: 132, h: 48 },
+  ];
+  const edges: CadEdge[] = [
+    { from: 1, to: 2 },
+    { from: 2, to: 3 },
+    { from: 3, to: 4 },
+    { from: 4, to: 1 },
+  ];
 
-/* ============================================================================
- * COMPONENT 1: SquareActuator (Classified by Polarity, Border & Hatching)
- * ========================================================================== */
-type ActuatorClass = "mode" | "action" | "utility";
+  const selectedId = signal(1);
+  const selectedLabel = signal("KERNEL_SOA");
+  const selectedCoords = signal("X: 140 | Y: 120");
+  const nodeCountSig = signal(nodes.length);
+  const edgeCountSig = signal(edges.length);
 
-interface SquareActuatorProps {
-  label: string | (() => string);
-  active?: () => boolean;
-  classification?: ActuatorClass;
-  width: ReactiveProp<number>;
-  height?: number;
-  onClick: () => void;
-}
+  const springStiffness = signal(160);
+  const gridSnap = signal(true);
+  const wireMode = signal(false);
+  const showVectors = signal(true);
+  const modalOpen = signal(false);
+  const copiedFlag = signal(false);
 
-const SquareActuator = defineComponent<SquareActuatorProps>((props, ctx) => {
-  const h = props.height ?? 30;
-  const cls = props.classification ?? "mode";
-  const hovered = ctx.signal(false);
-  const isActive = () => (props.active ? props.active() : false);
+  const leftW = signal(340);
+  const rightW = signal(640);
+  const paneH = signal(560);
 
-  const bgSig = computed(() => (isActive() ? C.grey : C.black));
-  const fgSig = computed(() => (isActive() ? C.black : C.grey));
-  const labelProp =
-    typeof props.label === "function" ? computed(props.label) : props.label;
+  let draggingNode: CadNode | null = null;
+  let dragOffsetX = 0;
+  let dragOffsetY = 0;
+  let stageBounds = { x: 0, y: 0, w: 600, h: 500 };
 
-  const root = ctx.setRoot(
-    ctx.box({
-      width: props.width,
-      height: h,
-      radius: 0,
-      bg: bgSig,
-      borderColor: C.grey,
-      borderWidth: cls === "action" ? 2 : 1,
-      interactive: true,
-      onClick: (ev) => {
-        props.onClick();
-        ev.stopPropagation();
-      },
-      onPointerMove: () => hovered.set(true),
-      onPointerLeave: () => hovered.set(false),
-    })
+  const syncSelectedReadout = () => {
+    const sel = nodes.find((n) => n.id === selectedId.peek());
+    if (sel) {
+      selectedLabel.set(sel.label);
+      selectedCoords.set(`X: ${Math.round(sel.tx)} | Y: ${Math.round(sel.ty)}`);
+    } else {
+      selectedLabel.set("NONE");
+      selectedCoords.set("X: -- | Y: --");
+    }
+    nodeCountSig.set(nodes.length);
+    edgeCountSig.set(edges.length);
+  };
+
+  const snapVal = (v: number) => (gridSnap.peek() ? Math.round(v / 24) * 24 : Math.round(v));
+
+  const spawnNodeAt = (localX: number, localY: number) => {
+    const id = nextEntityId++;
+    const tx = snapVal(Math.max(16, Math.min(stageBounds.w - 148, localX - 66)));
+    const ty = snapVal(Math.max(36, Math.min(stageBounds.h - 64, localY - 24)));
+    const created: CadNode = {
+      id,
+      label: `NODE_${String(id).padStart(2, "0")}`,
+      x: tx,
+      y: ty - 40,
+      tx,
+      ty,
+      vx: 0,
+      vy: 0,
+      w: 132,
+      h: 48,
+    };
+    const prevSel = selectedId.peek();
+    nodes.push(created);
+    if (prevSel && nodes.some((n) => n.id === prevSel)) {
+      edges.push({ from: prevSel, to: id });
+    }
+    selectedId.set(id);
+    syncSelectedReadout();
+  };
+
+  const triggerSpringScatter = () => {
+    for (const n of nodes) {
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 420 + Math.random() * 380;
+      n.vx += Math.cos(angle) * spd;
+      n.vy += Math.sin(angle) * spd;
+    }
+  };
+
+  const statusText = computed(
+    () =>
+      `FPS ${app.fps.value} | NODES ${nodeCountSig.value} | EDGES ${edgeCountSig.value} | ${wireMode.value ? "MODE: WIRE" : "MODE: SELECT/SPAWN"}`
   );
 
-  ctx.onCanvasDraw((c, b) => {
-    const active = isActive();
-    if (cls === "action") {
-      c.strokeStyle = active ? C.black : C.grey;
-      c.lineWidth = 1;
-      c.strokeRect(b.x + 3.5, b.y + 3.5, b.w - 7, b.h - 7);
-    } else if (cls === "utility") {
-      c.strokeStyle = active ? C.black : C.greyAlpha45;
-      c.lineWidth = 1;
-      c.beginPath();
-      c.moveTo(b.x + 1, b.y + 7);
-      c.lineTo(b.x + 7, b.y + 1);
-      c.moveTo(b.x + b.w - 7, b.y + b.h - 1);
-      c.lineTo(b.x + b.w - 1, b.y + b.h - 7);
-      c.stroke();
-    }
-
-    if (hovered.peek() && !active) {
-      c.strokeStyle = C.grey;
-      c.lineWidth = 2;
-      c.strokeRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2);
-    }
-  }, root);
-
-  const labelNode = ctx.text({
-    width: props.width,
-    height: h,
-    text: labelProp,
-    color: fgSig,
-    size: cls === "action" ? 10 : 9,
-    weight: cls === "action" ? 800 : 700,
-    mono: true,
-    align: "center",
-  });
-
-  root.add(labelNode);
-  return root;
-}, "SquareActuator");
-
-/** Specialized variant via .withDefaults() */
-const PrimaryActionButton = SquareActuator.withDefaults(
-  { classification: "action", height: 30 },
-  "PrimaryActionButton"
-);
-
-/* ============================================================================
- * COMPONENT 2: SquareVernierDial + .extend() OverdriveVernierDial
- * ========================================================================== */
-interface VernierDialProps {
-  label: string;
-  unit: string;
-  value: Signal<number>;
-  defaultValue: number;
-  min: number;
-  max: number;
-  step?: number;
-  width: ReactiveProp<number>;
-}
-
-const SquareVernierDial = defineComponent<VernierDialProps>((props, ctx) => {
-  const totalH = 104;
-  const dialH = 64;
-  let dragging = false;
-  let startY = 0;
-  let startVal = props.value.peek();
-  let lastClickTime = 0;
-
-  const root = ctx.setRoot(
-    ctx.col(
+  app.mount(() => {
+    const topBar = ui.box(
       {
-        width: props.width,
-        height: totalH,
-        bg: C.black,
-        borderColor: C.grey,
-        borderWidth: 1,
+        x: 14,
+        y: 12,
+        width: Math.max(680, window.innerWidth - 28),
+        height: 36,
         radius: 0,
-        gap: 2,
-        interactive: true,
-        onPointerDown: (ev) => {
-          const now = performance.now();
-          if (now - lastClickTime < 260) {
-            props.value.set(props.defaultValue);
-            lastClickTime = 0;
-            return;
-          }
-          lastClickTime = now;
-          dragging = true;
-          startY = ev.y;
-          startVal = props.value.peek();
-          ev.stopPropagation();
-        },
-        onPointerMove: (ev) => {
-          if (!dragging || (ev.buttons & 1) === 0) {
-            dragging = false;
-            return;
-          }
-          const delta = (startY - ev.y) / 135;
-          const span = props.max - props.min;
-          let next = startVal + delta * span;
-          if (props.step && props.step > 0) {
-            next = Math.round(next / props.step) * props.step;
-          }
-          props.value.set(Math.max(props.min, Math.min(props.max, next)));
-        },
-        onPointerUp: () => {
-          dragging = false;
-        },
-        onWheel: (ev) => {
-          const span = props.max - props.min;
-          const inc = props.step && props.step > 0 ? props.step : span * 0.025;
-          const next = props.value.peek() - Math.sign(ev.deltaY) * inc;
-          props.value.set(Math.max(props.min, Math.min(props.max, next)));
-          ev.stopPropagation();
-        },
+        anchor: AnchorFlags.LEFT | AnchorFlags.RIGHT | AnchorFlags.TOP,
+        bg: () => colors.value.surface,
+        borderColor: () => colors.value.border,
+        borderWidth: 1,
       },
       [
-        ctx.text({
-          y: 7,
-          width: props.width,
-          height: 13,
-          text: props.label,
-          color: C.grey,
-          size: 9,
-          weight: 800,
-          mono: true,
-          align: "center",
-        }),
-        ctx.canvas({
-          width: props.width,
-          height: dialH,
-          bg: C.clear,
-          radius: 0,
-          draw: (c, b) => {
-            const cx = b.x + b.w * 0.5;
-            const cy = b.y + b.h * 0.5;
-            const r = Math.min(b.w, b.h) * 0.34;
-            const norm =
-              (props.value.peek() - props.min) /
-              Math.max(1e-6, props.max - props.min);
-
-            const startAng = Math.PI * 0.75;
-            const endAng = Math.PI * 2.25;
-            const activeAng = startAng + norm * (endAng - startAng);
-
-            for (let i = 0; i <= 24; i++) {
-              const t = i / 24;
-              const ang = startAng + t * (endAng - startAng);
-              const lit = t <= norm + 0.001;
-              c.beginPath();
-              c.strokeStyle = lit ? C.grey : C.greyAlpha25;
-              c.lineWidth = i % 6 === 0 ? 2 : 1;
-              const r0 = r + 4;
-              const r1 = r + (i % 6 === 0 ? 9 : 6);
-              c.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
-              c.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
-              c.stroke();
-            }
-
-            const boxR = r * 0.88;
-            c.fillStyle = C.black;
-            c.fillRect(cx - boxR, cy - boxR, boxR * 2, boxR * 2);
-            c.strokeStyle = C.grey;
-            c.lineWidth = dragging ? 2 : 1;
-            c.strokeRect(cx - boxR, cy - boxR, boxR * 2, boxR * 2);
-
-            c.fillStyle = C.grey;
-            c.fillRect(cx - 2, cy - 2, 4, 4);
-
-            c.beginPath();
-            c.strokeStyle = C.grey;
-            c.lineWidth = 2;
-            c.moveTo(cx, cy);
-            c.lineTo(
-              cx + Math.cos(activeAng) * (boxR * 0.85),
-              cy + Math.sin(activeAng) * (boxR * 0.85)
-            );
-            c.stroke();
-          },
-        }),
-        ctx.text({
-          width: props.width,
-          height: 14,
-          text: computed(() => `${props.value.value.toFixed(2)}${props.unit}`),
-          color: C.grey,
-          size: 10,
-          weight: 700,
-          mono: true,
-          align: "center",
-        }),
+        ui.row({ x: 10, y: 6, gap: 10 }, [
+          ui.badge({
+            radius: 0,
+            text: "CAD // 02",
+            accent: () => colors.value.accent,
+            textColor: () => colors.value.bg,
+          }),
+          ui.heading({
+            level: 1,
+            size: 13,
+            mono: true,
+            text: "IRIDIC SPATIAL NODE-GRAPH & CAD WORKBENCH",
+            color: () => colors.value.text,
+          }),
+          ui.text({
+            size: 10,
+            mono: true,
+            seoPriority: "live",
+            text: statusText,
+            color: () => colors.value.text,
+          }),
+          theme.themeButton(app),
+        ]),
       ]
-    )
-  );
+    );
 
-  return root;
-}, "SquareVernierDial");
-
-/** Extended via .extend(): adds threshold overdrive double-frame + imperative pulse handle */
-const OverdriveVernierDial = SquareVernierDial.extend<
-  { threshold: number },
-  { pulse: () => void }
->((props, ctx, superRender) => {
-  const root = superRender(props);
-  const flash = ctx.signal(0);
-  ctx.use(usePulseDecay, { pulse: flash, rate: 2.2 });
-
-  ctx.onCanvasDraw((c, b) => {
-    const over = props.value.peek() >= props.threshold;
-    const f = flash.peek();
-    if (over || f > 0.01) {
-      c.strokeStyle = C.grey;
-      c.lineWidth = 2;
-      c.strokeRect(b.x + 2, b.y + 2, b.w - 4, b.h - 4);
-      c.fillStyle = C.grey;
-      c.fillRect(b.x + b.w - 9, b.y + 3, 6, 6);
-    }
-  }, root, "over");
-
-  ctx.expose({
-    pulse: () => flash.set(1.0),
-  });
-
-  return root;
-}, "OverdriveVernierDial");
-
-/* ============================================================================
- * COMPONENT 3: SquareRockerSwitch (Zero Rounding, Polarity Inversion)
- * ========================================================================== */
-interface RockerSwitchProps {
-  checked: Signal<boolean>;
-  label: string;
-  width: ReactiveProp<number>;
-}
-
-const SquareRockerSwitch = defineComponent<RockerSwitchProps>((props, ctx) => {
-  const trackW = 40;
-  const trackH = 20;
-  const knobSize = 12;
-
-  const resolveNum = (p: ReactiveProp<number>): number =>
-    typeof p === "number" ? p : typeof p === "function" ? p() : p.value;
-
-  const root = ctx.setRoot(
-    ctx.row({
-      width: props.width,
-      height: 30,
-      bg: C.black,
-      borderColor: C.grey,
-      borderWidth: 1,
+    const nameInput = ui.input({
+      width: () => Math.max(180, leftW.value - 24),
+      height: 28,
       radius: 0,
-      gap: 10,
-      interactive: true,
-      onClick: (ev) => {
-        props.checked.update((v) => !v);
-        ev.stopPropagation();
+      value: selectedLabel,
+      placeholder: "Node label...",
+      bg: () => colors.value.surface,
+      color: () => colors.value.text,
+      borderColor: () => colors.value.border,
+    });
+
+    effect(() => {
+      const nextName = selectedLabel.value;
+      const sel = nodes.find((n) => n.id === selectedId.peek());
+      if (sel && sel.label !== nextName) {
+        sel.label = nextName;
+      }
+    });
+
+    effect(() => {
+      const c = colors.value;
+      if (nameInput.domElement instanceof HTMLInputElement) {
+        nameInput.domElement.style.backgroundColor = c.surface;
+        nameInput.domElement.style.color = c.text;
+        nameInput.domElement.style.borderColor = c.border;
+      }
+    });
+
+    const nudgeSelected = (dx: number, dy: number) => {
+      const sel = nodes.find((n) => n.id === selectedId.peek());
+      if (!sel) return;
+      sel.tx = Math.max(12, Math.min(stageBounds.w - sel.w - 12, sel.tx + dx));
+      sel.ty = Math.max(32, Math.min(stageBounds.h - sel.h - 12, sel.ty + dy));
+      syncSelectedReadout();
+    };
+
+    const deleteSelected = () => {
+      const id = selectedId.peek();
+      const idx = nodes.findIndex((n) => n.id === id);
+      if (idx === -1) return;
+      nodes.splice(idx, 1);
+      for (let i = edges.length - 1; i >= 0; i--) {
+        if (edges[i].from === id || edges[i].to === id) {
+          edges.splice(i, 1);
+        }
+      }
+      selectedId.set(nodes[0]?.id ?? 0);
+      syncSelectedReadout();
+    };
+
+    const inspectorPane = ui.box(
+      {
+        radius: 0,
+        bg: () => colors.value.surface,
+        borderColor: () => colors.value.border,
+        borderWidth: 1,
       },
-    })
-  );
+      [
+        ui.col({ x: 12, y: 12, gap: 9 }, [
+          ui.heading({
+            level: 2,
+            size: 12,
+            mono: true,
+            text: "SELECTED ENTITY INSPECTOR",
+            color: () => colors.value.text,
+          }),
+          ui.divider({
+            width: () => Math.max(180, leftW.value - 24),
+            color: () => colors.value.border,
+          }),
+          ui.row({ gap: 8 }, [
+            ui.badge({
+              radius: 0,
+              text: () => `ID #${selectedId.value || "--"}`,
+              accent: () => colors.value.accent,
+              textColor: () => colors.value.bg,
+            }),
+            ui.text({
+              size: 10,
+              mono: true,
+              text: selectedCoords,
+              color: () => colors.value.text,
+            }),
+          ]),
+          nameInput,
+          ui.row({ gap: 6 }, [
+            ui.button({
+              width: 56,
+              height: 24,
+              radius: 0,
+              label: "X -24",
+              bg: () => colors.value.surface,
+              color: () => colors.value.text,
+              borderColor: () => colors.value.border,
+              onClick: () => nudgeSelected(-24, 0),
+            }),
+            ui.button({
+              width: 56,
+              height: 24,
+              radius: 0,
+              label: "X +24",
+              bg: () => colors.value.surface,
+              color: () => colors.value.text,
+              borderColor: () => colors.value.border,
+              onClick: () => nudgeSelected(24, 0),
+            }),
+            ui.button({
+              width: 56,
+              height: 24,
+              radius: 0,
+              label: "Y -24",
+              bg: () => colors.value.surface,
+              color: () => colors.value.text,
+              borderColor: () => colors.value.border,
+              onClick: () => nudgeSelected(0, -24),
+            }),
+            ui.button({
+              width: 56,
+              height: 24,
+              radius: 0,
+              label: "Y +24",
+              bg: () => colors.value.surface,
+              color: () => colors.value.text,
+              borderColor: () => colors.value.border,
+              onClick: () => nudgeSelected(0, 24),
+            }),
+          ]),
+          ui.divider({
+            width: () => Math.max(180, leftW.value - 24),
+            color: () => colors.value.border,
+          }),
+          ui.text({
+            size: 10,
+            mono: true,
+            text: () => `SPRING STIFFNESS: ${springStiffness.value.toFixed(0)} N/m`,
+            color: () => colors.value.text,
+          }),
+          ui.slider({
+            width: () => Math.max(180, leftW.value - 24),
+            min: 40,
+            max: 360,
+            step: 5,
+            value: springStiffness,
+            accent: () => colors.value.accent,
+          }),
+          ui.toggle({
+            checked: gridSnap,
+            label: "24PX CAD GRID SNAP",
+            accent: () => colors.value.accent,
+          }),
+          ui.toggle({
+            checked: wireMode,
+            label: "WIRE CONNECTION MODE",
+            accent: () => colors.value.accent,
+          }),
+          ui.toggle({
+            checked: showVectors,
+            label: "SPRING VELOCITY VECTORS",
+            accent: () => colors.value.accent,
+          }),
+          ui.row({ gap: 6 }, [
+            ui.button({
+              width: 106,
+              height: 26,
+              radius: 0,
+              label: "+ SPAWN NODE",
+              bg: () => colors.value.surface,
+              color: () => colors.value.text,
+              borderColor: () => colors.value.border,
+              onClick: () =>
+                spawnNodeAt(
+                  stageBounds.w * 0.35 + Math.random() * 140,
+                  stageBounds.h * 0.35 + Math.random() * 120
+                ),
+            }),
+            ui.button({
+              width: 118,
+              height: 26,
+              radius: 0,
+              label: "SPRING SCATTER",
+              bg: () => colors.value.accent,
+              color: () => colors.value.bg,
+              borderColor: () => colors.value.border,
+              onClick: triggerSpringScatter,
+            }),
+          ]),
+          ui.row({ gap: 6 }, [
+            ui.button({
+              width: 106,
+              height: 26,
+              radius: 0,
+              label: "DELETE NODE",
+              bg: () => colors.value.surface,
+              color: () => colors.value.text,
+              borderColor: () => colors.value.border,
+              onClick: deleteSelected,
+            }),
+            ui.button({
+              width: 118,
+              height: 26,
+              radius: 0,
+              label: "EXPORT GRAPH",
+              bg: () => colors.value.surface,
+              color: () => colors.value.text,
+              borderColor: () => colors.value.border,
+              onClick: () => {
+                copiedFlag.set(false);
+                modalOpen.set(true);
+              },
+            }),
+          ]),
+        ]),
+      ]
+    );
 
-  const track = ctx.box({
-    x: 8,
-    y: 5,
-    width: trackW,
-    height: trackH,
-    radius: 0,
-    bg: computed(() => (props.checked.value ? C.grey : C.black)),
-    borderColor: C.grey,
-    borderWidth: 1,
-  });
-
-  const knob = ctx.box({
-    x: 3,
-    y: 3,
-    width: knobSize,
-    height: knobSize,
-    radius: 0,
-    bg: computed(() => (props.checked.value ? C.black : C.grey)),
-  });
-
-  const lbl = ctx.text({
-    y: 5,
-    width: computed(() => Math.max(60, resolveNum(props.width) - trackW - 24)),
-    height: 20,
-    text: computed(() => `${props.checked.value ? "[ON]" : "[OFF]"} ${props.label}`),
-    color: C.grey,
-    size: 9,
-    weight: 700,
-    mono: true,
-  });
-
-  track.add(knob);
-  root.add(track, lbl);
-
-  ctx.onAfterLayout(() => {
-    const isOn = props.checked.peek();
-    const { soa } = ctx;
-    const tx = soa.posX[track.id];
-    const ty = soa.posY[track.id];
-    const offX = isOn ? trackW - knobSize - 3 : 3;
-    const targetX = tx + offX;
-    soa.offsetX[knob.id] = offX;
-    soa.offsetY[knob.id] = 3;
-    soa.posX[knob.id] = targetX;
-    soa.posY[knob.id] = ty + 3;
-    soa.targetX[knob.id] = targetX;
-    soa.targetY[knob.id] = ty + 3;
-  });
-
-  return root;
-}, "SquareRockerSwitch");
-
-/* ============================================================================
- * COMPONENT 4: SquareVectorPad (2D Gravimetric & Studio Lighting Vector)
- * ========================================================================== */
-interface VectorPadProps {
-  vecX: Signal<number>;
-  vecY: Signal<number>;
-  width: number;
-  height: number;
-}
-
-const SquareVectorPad = defineComponent<VectorPadProps>((props, ctx) => {
-  let dragging = false;
-
-  const updateVec = (localX: number, localY: number, bw: number, bh: number) => {
-    const nx = Math.max(-1, Math.min(1, (localX / Math.max(1, bw)) * 2 - 1));
-    const ny = Math.max(-1, Math.min(1, (localY / Math.max(1, bh)) * 2 - 1));
-    props.vecX.set(nx);
-    props.vecY.set(ny);
-  };
-
-  const root = ctx.setRoot(
-    ctx.canvas({
-      width: props.width,
-      height: props.height,
-      bg: C.black,
-      borderColor: C.grey,
-      borderWidth: 1,
+    const cadCanvas = ui.canvas({
+      x: 12,
+      y: 12,
+      width: () => Math.max(240, rightW.value - 24),
+      height: () => Math.max(240, paneH.value - 24),
       radius: 0,
       interactive: true,
+      borderColor: () => colors.value.border,
+      borderWidth: 1,
       onPointerDown: (ev) => {
-        dragging = true;
-        const b = root.getBounds();
-        updateVec(ev.localX, ev.localY, b.w, b.h);
-        ev.stopPropagation();
-      },
-      onPointerMove: (ev) => {
-        if (!dragging || (ev.buttons & 1) === 0) {
-          dragging = false;
-          return;
-        }
-        const b = root.getBounds();
-        updateVec(ev.localX, ev.localY, b.w, b.h);
-      },
-      onPointerUp: () => {
-        dragging = false;
-      },
-      draw: (c, b) => {
-        const cx = b.x + b.w * 0.5;
-        const cy = b.y + b.h * 0.5;
+        const lx = ev.localX;
+        const ly = ev.localY;
 
-        c.strokeStyle = C.greyAlpha25;
-        c.lineWidth = 1;
-        c.beginPath();
-        c.moveTo(cx, b.y + 8);
-        c.lineTo(cx, b.y + b.h - 8);
-        c.moveTo(b.x + 8, cy);
-        c.lineTo(b.x + b.w - 8, cy);
-        c.stroke();
-
-        const s1 = Math.min(b.w, b.h) * 0.22;
-        const s2 = Math.min(b.w, b.h) * 0.4;
-        c.strokeRect(cx - s1, cy - s1, s1 * 2, s1 * 2);
-        c.strokeRect(cx - s2, cy - s2, s2 * 2, s2 * 2);
-
-        const vx = props.vecX.peek();
-        const vy = props.vecY.peek();
-        const px = cx + vx * (b.w * 0.4);
-        const py = cy + vy * (b.h * 0.4);
-
-        c.beginPath();
-        c.strokeStyle = C.greyAlpha45;
-        c.lineWidth = 1;
-        c.moveTo(cx, cy);
-        c.lineTo(px, py);
-        c.stroke();
-
-        c.strokeStyle = C.grey;
-        c.lineWidth = 1.5;
-        c.strokeRect(px - 6, py - 6, 12, 12);
-        c.fillStyle = C.grey;
-        c.fillRect(px - 2, py - 2, 4, 4);
-
-        c.fillStyle = C.grey;
-        c.font = `700 8px ${IridicTheme.fonts.mono}`;
-        c.fillText("XY VECTOR", b.x + 8, b.y + 12);
-        c.fillText(
-          `${vx >= 0 ? "+" : ""}${vx.toFixed(2)} ${vy >= 0 ? "+" : ""}${vy.toFixed(2)}`,
-          b.x + 8,
-          b.y + b.h - 7
-        );
-      },
-    })
-  );
-
-  return root;
-}, "SquareVectorPad");
-
-/* ============================================================================
- * COMPONENT 5: SquareHarmonicScope (44-Band FFT + Carrier Trace)
- * ========================================================================== */
-interface HarmonicScopeProps {
-  width: ReactiveProp<number>;
-  height: number;
-  spinSpeed: Signal<number>;
-  morphAmp: Signal<number>;
-}
-
-const SquareHarmonicScope = defineComponent<HarmonicScopeProps>((props, ctx) => {
-  const peaks = new Float32Array(44);
-  const bus = ctx.inject(WorkstationBusKey);
-
-  const root = ctx.setRoot(
-    ctx.canvas({
-      width: props.width,
-      height: props.height,
-      bg: C.black,
-      borderColor: C.grey,
-      borderWidth: 1,
-      radius: 0,
-      interactive: true,
-      onPointerDown: (ev) => {
-        bus?.shockPulse.set(1.0);
-        ev.stopPropagation();
-      },
-      draw: (c, b, t) => {
-        c.strokeStyle = C.greyAlpha12;
-        c.lineWidth = 1;
-        for (let gx = 32; gx < b.w; gx += 32) {
-          c.beginPath();
-          c.moveTo(b.x + gx, b.y);
-          c.lineTo(b.x + gx, b.y + b.h);
-          c.stroke();
-        }
-        c.beginPath();
-        c.moveTo(b.x, b.y + b.h * 0.54);
-        c.lineTo(b.x + b.w, b.y + b.h * 0.54);
-        c.stroke();
-
-        const bars = peaks.length;
-        const barSlot = (b.w - 20) / bars;
-        const speed = props.spinSpeed.peek();
-        const amp = props.morphAmp.peek();
-        const shock = bus?.shockPulse.peek() ?? 0;
-
-        for (let i = 0; i < bars; i++) {
-          const norm = i / bars;
-          const energy = Math.min(
-            1,
-            Math.max(
-              0.05,
-              Math.abs(
-                Math.sin(norm * 9.0 + t * (2.5 + speed)) *
-                  Math.cos(norm * 4.5 - t * 1.9)
-              ) *
-                (0.38 + amp * 0.58) *
-                (1 - norm * 0.4) +
-                shock * 0.48 * Math.sin(norm * Math.PI)
-            )
-          );
-          const barH = energy * (b.h - 30);
-          if (barH > peaks[i]) peaks[i] = barH;
-          else peaks[i] = Math.max(0, peaks[i] - 0.55);
-
-          const bx = b.x + 10 + i * barSlot;
-          const by = b.y + b.h - 7 - barH;
-          c.fillStyle = C.greyAlpha25;
-          c.fillRect(bx, by, Math.max(2, barSlot - 2), barH);
-
-          c.fillStyle = C.grey;
-          c.fillRect(
-            bx,
-            b.y + b.h - 8 - peaks[i],
-            Math.max(2, barSlot - 2),
-            1.5
-          );
-        }
-
-        c.beginPath();
-        c.strokeStyle = C.grey;
-        c.lineWidth = 1.75;
-        for (let px = 10; px < b.w - 10; px += 2) {
-          const u = px / Math.max(1, b.w);
-          const envelope = Math.sin(u * Math.PI);
-          const yOff =
-            Math.sin(px * 0.052 + t * (3.0 + speed * 2.5)) *
-            (b.h * 0.28) *
-            (0.35 + amp * 0.65 + shock * 0.5) *
-            envelope;
-          const py = b.y + b.h * 0.55 + yOff;
-          if (px === 10) c.moveTo(b.x + px, py);
-          else c.lineTo(b.x + px, py);
-        }
-        c.stroke();
-
-        c.fillStyle = C.grey;
-        c.font = `700 8px ${IridicTheme.fonts.mono}`;
-        c.fillText("SPECTRAL BUS // CLICK TO PULSE", b.x + 10, b.y + 12);
-      },
-    })
-  );
-
-  return root;
-}, "SquareHarmonicScope");
-
-/* ============================================================================
- * COMPONENT 6: 3,600-Node WASM SIMD128 Square Kinetic Particle Chamber
- * ========================================================================== */
-interface KineticChamberProps {
-  width: ReactiveProp<number>;
-  height: ReactiveProp<number>;
-  mode: Signal<SwarmMode>;
-  gravity: Signal<number>;
-}
-
-const KineticChamber = defineComponent<KineticChamberProps>((props, ctx) => {
-  const COUNT = 3_600;
-  const HEADER_H = 22;
-  const bus = ctx.inject(WorkstationBusKey);
-  const baseOffsetsX = new Float32Array(COUNT);
-  const baseOffsetsY = new Float32Array(COUNT);
-
-  let pointerLocalX = -9999;
-  let pointerLocalY = -9999;
-  let pointerActive = false;
-  let vortexPull = false;
-  let fieldScale = 1.0;
-
-  const root = ctx.setRoot(
-    ctx.box({
-      width: props.width,
-      height: props.height,
-      bg: C.black,
-      borderColor: C.grey,
-      borderWidth: 1,
-      radius: 0,
-      clip: true,
-      interactive: true,
-      onPointerMove: (ev) => {
-        pointerLocalX = ev.localX;
-        pointerLocalY = ev.localY;
-        pointerActive = true;
-        vortexPull = (ev.buttons & 1) !== 0;
-      },
-      onPointerLeave: () => {
-        pointerActive = false;
-        vortexPull = false;
-      },
-      onPointerDown: (ev) => {
-        pointerLocalX = ev.localX;
-        pointerLocalY = ev.localY;
-        pointerActive = true;
-        vortexPull = true;
-        ev.stopPropagation();
-      },
-      onPointerUp: () => {
-        vortexPull = false;
-      },
-      onWheel: (ev) => {
-        fieldScale = Math.max(
-          0.45,
-          Math.min(2.2, fieldScale - Math.sign(ev.deltaY) * 0.14)
-        );
-        ev.stopPropagation();
-      },
-    })
-  );
-
-  const nodeIds = ctx.spawnSoABatch(COUNT, (i, id, soa) => {
-    const isHero = i % 24 === 0;
-    const sz = isHero ? 4 : 2;
-    soa.offsetX[id] = Math.random() * 520;
-    soa.offsetY[id] = HEADER_H + Math.random() * 200;
-    soa.width[id] = sz;
-    soa.height[id] = sz;
-    soa.cornerRadius[id] = 0;
-    soa.rgba[id] = resolveColor(C.grey, isHero ? 1.0 : i % 2 === 0 ? 0.65 : 0.35);
-    soa.flags[id] = NodeFlags.VISIBLE | NodeFlags.SPRING_ACTIVE;
-  });
-
-  ctx.onFrame((_dt, elapsed) => {
-    const b = root.getBounds();
-    if (b.w < 16 || b.h < 40) return;
-
-    const chamberTop = HEADER_H + 8;
-    const chamberH = Math.max(40, b.h - chamberTop - 8);
-    const mode = props.mode.peek();
-    const grav = props.gravity.peek() * fieldScale;
-    const biasX = (bus?.vecX.peek() ?? 0) * 32;
-    const biasY = (bus?.vecY.peek() ?? 0) * 22;
-    const shock = bus?.shockPulse.peek() ?? 0;
-    const cx = b.w * 0.5 + biasX;
-    const cy = chamberTop + chamberH * 0.5 + biasY;
-    const { soa } = ctx;
-
-    if (mode === "LATTICE") {
-      const cols = 90;
-      const rows = Math.ceil(COUNT / cols);
-      const padX = 14;
-      const stepX = Math.max(3, (b.w - padX * 2) / Math.max(1, cols - 1));
-      const stepY = Math.max(2.5, chamberH / Math.max(1, rows - 1));
-      for (let i = 0; i < COUNT; i++) {
-        baseOffsetsX[i] = padX + (i % cols) * stepX + biasX * 0.3;
-        baseOffsetsY[i] = chamberTop + Math.floor(i / cols) * stepY + biasY * 0.3;
-      }
-    } else if (mode === "HELIX") {
-      for (let i = 0; i < COUNT; i++) {
-        const t = i / COUNT;
-        const strand = i % 2 === 0 ? 1 : -1;
-        const x = 16 + t * (b.w - 32);
-        const phase = t * Math.PI * 6 + elapsed * 2.1;
-        const amp = chamberH * 0.42 * strand * Math.sin(phase);
-        const thickness = ((i % 15) - 7) * 1.9;
-        baseOffsetsX[i] = x;
-        baseOffsetsY[i] = cy + amp + thickness;
-      }
-    } else if (mode === "VORTEX") {
-      for (let i = 0; i < COUNT; i++) {
-        const t = i / COUNT;
-        const spiralAngle = t * Math.PI * 18 + elapsed * 1.4;
-        const radius = 10 + t * Math.min(b.w * 0.45, chamberH * 0.48);
-        baseOffsetsX[i] = cx + Math.cos(spiralAngle) * radius * 1.45;
-        baseOffsetsY[i] = cy + Math.sin(spiralAngle) * radius * 0.92;
-      }
-    } else {
-      for (let i = 0; i < COUNT; i++) {
-        const angle = (i / COUNT) * Math.PI * 2 + elapsed * 0.9;
-        const band = 20 + (i % 9) * 8.5 + Math.sin(elapsed * 2.5 + i * 0.04) * 5;
-        baseOffsetsX[i] = cx + Math.cos(angle) * band * 1.75;
-        baseOffsetsY[i] = cy + Math.sin(angle) * band * 0.88;
-      }
-    }
-
-    const radius = 84 * grav;
-    const radiusSq = radius * radius;
-
-    for (let i = 0; i < COUNT; i++) {
-      const id = nodeIds[i];
-      let lx = baseOffsetsX[i];
-      let ly = baseOffsetsY[i];
-
-      if (shock > 0.01) {
-        const sdx = lx - cx;
-        const sdy = ly - cy;
-        const sd = Math.sqrt(sdx * sdx + sdy * sdy) + 1;
-        lx += (sdx / sd) * shock * 52;
-        ly += (sdy / sd) * shock * 52;
-      }
-
-      if (pointerActive && radius > 2) {
-        const dx = lx - pointerLocalX;
-        const dy = ly - pointerLocalY;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < radiusSq && d2 > 0.01) {
-          const dist = Math.sqrt(d2);
-          const falloff = (radius - dist) / radius;
-          if (vortexPull) {
-            const swirlAng = falloff * 1.55;
-            const cosA = Math.cos(swirlAng);
-            const sinA = Math.sin(swirlAng);
-            const pull = 1 - falloff * 0.76;
-            const rx = dx * pull;
-            const ry = dy * pull;
-            lx = pointerLocalX + (rx * cosA - ry * sinA);
-            ly = pointerLocalY + (rx * sinA + ry * cosA);
-          } else {
-            const force = falloff * 46 * grav;
-            lx += (dx / dist) * force;
-            ly += (dy / dist) * force;
+        for (let i = nodes.length - 1; i >= 0; i--) {
+          const n = nodes[i];
+          if (lx >= n.x && lx <= n.x + n.w && ly >= n.y && ly <= n.y + n.h) {
+            const prevId = selectedId.peek();
+            if (wireMode.peek() && prevId && prevId !== n.id) {
+              const exists = edges.some(
+                (e) =>
+                  (e.from === prevId && e.to === n.id) ||
+                  (e.from === n.id && e.to === prevId)
+              );
+              if (!exists) {
+                edges.push({ from: prevId, to: n.id });
+              }
+            }
+            selectedId.set(n.id);
+            syncSelectedReadout();
+            draggingNode = n;
+            dragOffsetX = lx - n.x;
+            dragOffsetY = ly - n.y;
+            return;
           }
         }
-      }
 
-      const wx = b.x + lx;
-      const wy = b.y + ly;
-      soa.offsetX[id] = lx;
-      soa.offsetY[id] = ly;
-      soa.targetX[id] = wx;
-      soa.targetY[id] = wy;
-      soa.stiffness[id] = vortexPull ? 330 : 225;
-      soa.damping[id] = vortexPull ? 21 : 17;
-      soa.flags[id] |= NodeFlags.VISIBLE | NodeFlags.SPRING_ACTIVE;
-    }
-  });
-
-  ctx.onCanvasDraw((c, b) => {
-    c.fillStyle = C.grey;
-    c.fillRect(b.x, b.y, b.w, HEADER_H);
-
-    c.fillStyle = C.black;
-    c.font = `800 8px ${IridicTheme.fonts.mono}`;
-    c.fillText(
-      `SIMD128 KINETIC CHAMBER :: ${COUNT.toLocaleString()} NODES :: ${props.mode.peek()}`,
-      b.x + 10,
-      b.y + 14
-    );
-
-    c.textAlign = "right";
-    c.fillText(
-      vortexPull ? "[VORTEX LOCK]" : "HOVER REPEL · HOLD VORTEX",
-      b.x + b.w - 10,
-      b.y + 14
-    );
-    c.textAlign = "left";
-
-    if (pointerActive && pointerLocalY > HEADER_H) {
-      const r = 42 * props.gravity.peek() * fieldScale;
-      c.strokeStyle = vortexPull ? C.grey : C.greyAlpha45;
-      c.lineWidth = vortexPull ? 1.5 : 1;
-      c.strokeRect(
-        b.x + pointerLocalX - r,
-        b.y + pointerLocalY - r,
-        r * 2,
-        r * 2
-      );
-    }
-  }, root);
-
-  return root;
-}, "KineticChamber");
-
-/* ============================================================================
- * COMPONENT 7: AtelierStage3D + .extend() TelemetryStage3D
- * ========================================================================== */
-interface AtelierStage3DProps {
-  spinSpeed: Signal<number>;
-  morphAmp: Signal<number>;
-  exposure: Signal<number>;
-  wireframe: Signal<boolean>;
-  meshKind: Signal<MeshKind>;
-  cameraPreset: Signal<CameraPreset>;
-}
-
-const AtelierStage3D = defineComponent<AtelierStage3DProps>((props, ctx) => {
-  const orbit: InertialOrbitState = {
-    yaw: 0.65,
-    pitch: 0.34,
-    velYaw: 0,
-    velPitch: 0,
-    zoom: 4.7,
-    dragging: false,
-    downX: 0,
-    downY: 0,
-    lastX: 0,
-    lastY: 0,
-  };
-  const bus = ctx.inject(WorkstationBusKey);
-  let meshHovered = false;
-  let coreMesh: THREE.Mesh | null = null;
-
-  const updateHoverRaycast = (localX: number, localY: number) => {
-    if (!coreMesh) return;
-    meshHovered = ctx.raycastThree(localX, localY, [coreMesh], false).length > 0;
-  };
-
-  const root = ctx.setRoot(
-    ctx.box({
-      width: 640,
-      height: 760,
-      bg: C.black,
-      borderColor: C.grey,
-      borderWidth: 1,
-      radius: 0,
-      interactive: true,
-      onPointerDown: (ev) => {
-        orbit.dragging = true;
-        orbit.downX = ev.x;
-        orbit.downY = ev.y;
-        orbit.lastX = ev.x;
-        orbit.lastY = ev.y;
-        props.cameraPreset.set("FREE");
-        ev.stopPropagation();
+        // Empty canvas click spawns a new node at cursor
+        spawnNodeAt(lx, ly);
       },
       onPointerMove: (ev) => {
-        updateHoverRaycast(ev.localX, ev.localY);
-        if (!orbit.dragging || (ev.buttons & 1) === 0) {
-          orbit.dragging = false;
+        if (!draggingNode || (ev.buttons & 1) === 0) {
+          draggingNode = null;
           return;
         }
-        const dx = ev.x - orbit.lastX;
-        const dy = ev.y - orbit.lastY;
-        orbit.lastX = ev.x;
-        orbit.lastY = ev.y;
-        orbit.velYaw = dx * 0.0085;
-        orbit.velPitch = dy * 0.0085;
-        orbit.yaw += orbit.velYaw;
-        orbit.pitch = Math.max(-1.35, Math.min(1.35, orbit.pitch + orbit.velPitch));
+        const rawX = ev.localX - dragOffsetX;
+        const rawY = ev.localY - dragOffsetY;
+        draggingNode.tx = snapVal(Math.max(12, Math.min(stageBounds.w - draggingNode.w - 12, rawX)));
+        draggingNode.ty = snapVal(Math.max(32, Math.min(stageBounds.h - draggingNode.h - 12, rawY)));
+        draggingNode.x = draggingNode.tx;
+        draggingNode.y = draggingNode.ty;
+        draggingNode.vx = 0;
+        draggingNode.vy = 0;
+        syncSelectedReadout();
       },
-      onPointerUp: (ev) => {
-        const moved = Math.hypot(ev.x - orbit.downX, ev.y - orbit.downY);
-        orbit.dragging = false;
-        if (moved < 5) {
-          bus?.shockPulse.set(1.0);
-          orbit.velYaw += 0.05;
+      onPointerUp: () => {
+        draggingNode = null;
+      },
+      draw: (ctx, b) => {
+        stageBounds = b;
+        const ink = colors.value.text;
+        const bg = colors.value.bg;
+        const sel = selectedId.peek();
+
+        ctx.save();
+
+        // 24px CAD Grid
+        ctx.strokeStyle = ink;
+        ctx.globalAlpha = 0.16;
+        ctx.lineWidth = 1;
+        for (let gx = b.x + 24; gx < b.x + b.w; gx += 24) {
+          ctx.beginPath();
+          ctx.moveTo(gx, b.y);
+          ctx.lineTo(gx, b.y + b.h);
+          ctx.stroke();
         }
-      },
-      onWheel: (ev) => {
-        props.cameraPreset.set("FREE");
-        orbit.zoom = Math.max(
-          2.2,
-          Math.min(8.5, orbit.zoom + Math.sign(ev.deltaY) * 0.34)
+        for (let gy = b.y + 24; gy < b.y + b.h; gy += 24) {
+          ctx.beginPath();
+          ctx.moveTo(b.x, gy);
+          ctx.lineTo(b.x + b.w, gy);
+          ctx.stroke();
+        }
+
+        // Orthogonal Manhattan CAD Edges
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 1.25;
+        for (const edge of edges) {
+          const a = nodes.find((n) => n.id === edge.from);
+          const c = nodes.find((n) => n.id === edge.to);
+          if (!a || !c) continue;
+          const ax = b.x + a.x + a.w * 0.5;
+          const ay = b.y + a.y + a.h * 0.5;
+          const cx = b.x + c.x + c.w * 0.5;
+          const cy = b.y + c.y + c.h * 0.5;
+          const midX = (ax + cx) * 0.5;
+
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(midX, ay);
+          ctx.lineTo(midX, cy);
+          ctx.lineTo(cx, cy);
+          ctx.stroke();
+
+          // Junction terminal square
+          ctx.fillStyle = ink;
+          ctx.fillRect(midX - 2.5, ay - 2.5, 5, 5);
+          ctx.fillRect(midX - 2.5, cy - 2.5, 5, 5);
+        }
+
+        // Nodes
+        for (const n of nodes) {
+          const nx = b.x + n.x;
+          const ny = b.y + n.y;
+          const isSel = n.id === sel;
+
+          // Target anchor ghost box if displaced by spring scatter
+          if (Math.hypot(n.x - n.tx, n.y - n.ty) > 2) {
+            ctx.strokeStyle = ink;
+            ctx.globalAlpha = 0.4;
+            ctx.strokeRect(b.x + n.tx, b.y + n.ty, n.w, n.h);
+            ctx.beginPath();
+            ctx.moveTo(nx + n.w * 0.5, ny + n.h * 0.5);
+            ctx.lineTo(b.x + n.tx + n.w * 0.5, b.y + n.ty + n.h * 0.5);
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+          }
+
+          ctx.fillStyle = isSel ? ink : bg;
+          ctx.fillRect(nx, ny, n.w, n.h);
+          ctx.strokeStyle = ink;
+          ctx.lineWidth = isSel ? 2 : 1;
+          ctx.strokeRect(nx, ny, n.w, n.h);
+
+          // Top header rule inside node
+          ctx.beginPath();
+          ctx.moveTo(nx, ny + 16);
+          ctx.lineTo(nx + n.w, ny + 16);
+          ctx.stroke();
+
+          ctx.fillStyle = isSel ? bg : ink;
+          ctx.font = `700 9px ${IridicTheme.fonts.mono}`;
+          ctx.textAlign = "left";
+          ctx.fillText(`#${n.id} // ${Math.round(n.tx)},${Math.round(n.ty)}`, nx + 6, ny + 11);
+
+          ctx.font = `700 11px ${IridicTheme.fonts.mono}`;
+          ctx.fillText(n.label || "NODE", nx + 6, ny + 35);
+
+          if (showVectors.peek() && Math.hypot(n.vx, n.vy) > 8) {
+            ctx.strokeStyle = ink;
+            ctx.beginPath();
+            ctx.moveTo(nx + n.w * 0.5, ny + n.h * 0.5);
+            ctx.lineTo(nx + n.w * 0.5 + n.vx * 0.12, ny + n.h * 0.5 + n.vy * 0.12);
+            ctx.stroke();
+          }
+        }
+
+        ctx.fillStyle = ink;
+        ctx.font = `700 10px ${IridicTheme.fonts.mono}`;
+        ctx.textAlign = "left";
+        ctx.fillText(
+          "CLICK NODE TO DRAG | CLICK EMPTY SPACE TO SPAWN | ENABLE WIRE MODE TO CONNECT",
+          b.x + 12,
+          b.y + 18
         );
-        ev.stopPropagation();
+        ctx.restore();
       },
-    })
-  );
+    });
 
-  let cageMesh: THREE.Mesh;
-  let ringInner: THREE.Mesh;
-  let ringOuter: THREE.Mesh;
-  let satInstanced: THREE.InstancedMesh;
-  const SAT_COUNT = 240;
-  const dummy = new THREE.Object3D();
-  let basePositions: Float32Array;
-  let currentMeshKind: MeshKind = "MONOLITH";
-  let keyLight: THREE.DirectionalLight;
-  let rimLight: THREE.PointLight;
-  let backRimLight: THREE.PointLight;
-
-  const buildGeometryForKind = (kind: MeshKind): THREE.BufferGeometry => {
-    if (kind === "KNOT") return new THREE.TorusKnotGeometry(0.9, 0.28, 160, 28);
-    if (kind === "GYRO") return new THREE.TorusGeometry(1.14, 0.34, 36, 96);
-    if (kind === "CRYSTAL") return new THREE.OctahedronGeometry(1.36, 3);
-    return new THREE.IcosahedronGeometry(1.2, 4);
-  };
-
-  ctx.mountThree({
-    target: root,
-    fov: 40,
-    setup: ({ scene, camera }) => {
-      camera.position.set(0, 0.5, orbit.zoom);
-
-      const coreGeo = buildGeometryForKind(props.meshKind.peek());
-      basePositions = new Float32Array(coreGeo.attributes.position.array);
-
-      const coreMat = new THREE.MeshStandardMaterial({
-        color: C.hexGrey,
-        emissive: C.hexBlack,
-        metalness: 0.85,
-        roughness: 0.28,
-        flatShading: true,
-      });
-      coreMesh = new THREE.Mesh(coreGeo, coreMat);
-      scene.add(coreMesh);
-
-      const cageGeo = new THREE.IcosahedronGeometry(1.66, 1);
-      const cageMat = new THREE.MeshBasicMaterial({
-        color: C.hexGrey,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.22,
-      });
-      cageMesh = new THREE.Mesh(cageGeo, cageMat);
-      scene.add(cageMesh);
-
-      const r1Geo = new THREE.TorusGeometry(2.04, 0.008, 12, 144);
-      const r1Mat = new THREE.MeshBasicMaterial({
-        color: C.hexGrey,
-        transparent: true,
-        opacity: 0.45,
-      });
-      ringInner = new THREE.Mesh(r1Geo, r1Mat);
-      ringInner.rotation.x = Math.PI * 0.38;
-      scene.add(ringInner);
-
-      const r2Geo = new THREE.TorusGeometry(2.38, 0.006, 12, 144);
-      const r2Mat = new THREE.MeshBasicMaterial({
-        color: C.hexGrey,
-        transparent: true,
-        opacity: 0.25,
-      });
-      ringOuter = new THREE.Mesh(r2Geo, r2Mat);
-      ringOuter.rotation.y = Math.PI * 0.28;
-      scene.add(ringOuter);
-
-      const satGeo = new THREE.BoxGeometry(0.028, 0.028, 0.028);
-      const satMat = new THREE.MeshBasicMaterial({ color: C.hexGrey });
-      satInstanced = new THREE.InstancedMesh(satGeo, satMat, SAT_COUNT);
-      scene.add(satInstanced);
-
-      keyLight = new THREE.DirectionalLight(C.hexGrey, 3.2);
-      keyLight.position.set(4, 6, 5);
-      rimLight = new THREE.PointLight(C.hexGrey, 22, 24);
-      rimLight.position.set(-4, 2, 3);
-      backRimLight = new THREE.PointLight(C.hexGrey, 14, 24);
-      backRimLight.position.set(3, -4, -3);
-      const fillLight = new THREE.AmbientLight(C.hexBlack, 1.0);
-      scene.add(keyLight, rimLight, backRimLight, fillLight);
-
-      return () => {
-        coreMesh?.geometry.dispose();
-        coreMat.dispose();
-        cageGeo.dispose();
-        cageMat.dispose();
-        r1Geo.dispose();
-        r1Mat.dispose();
-        r2Geo.dispose();
-        r2Mat.dispose();
-        satGeo.dispose();
-        satMat.dispose();
-      };
-    },
-    onFrame: ({ camera }, dt, elapsed) => {
-      if (!coreMesh) return;
-
-      const desiredKind = props.meshKind.peek();
-      if (desiredKind !== currentMeshKind) {
-        currentMeshKind = desiredKind;
-        const nextGeo = buildGeometryForKind(desiredKind);
-        coreMesh.geometry.dispose();
-        coreMesh.geometry = nextGeo;
-        basePositions = new Float32Array(nextGeo.attributes.position.array);
-        bus?.shockPulse.set(0.8);
+    (cadCanvas as any).onFrame = (dt: number) => {
+      const k = springStiffness.peek();
+      const d = 14;
+      for (const n of nodes) {
+        if (n === draggingNode) continue;
+        const ax = (n.tx - n.x) * k - n.vx * d;
+        const ay = (n.ty - n.y) * k - n.vy * d;
+        n.vx += ax * dt;
+        n.vy += ay * dt;
+        n.x += n.vx * dt;
+        n.y += n.vy * dt;
       }
-
-      const shock = bus?.shockPulse.peek() ?? 0;
-      const preset = props.cameraPreset.peek();
-      if (preset === "MACRO") {
-        orbit.zoom += (2.55 - orbit.zoom) * Math.min(1, dt * 8);
-      } else if (preset === "TOP") {
-        orbit.zoom += (5.1 - orbit.zoom) * Math.min(1, dt * 8);
-        orbit.pitch += (1.24 - orbit.pitch) * Math.min(1, dt * 8);
-      } else if (preset === "ISO") {
-        orbit.zoom += (4.7 - orbit.zoom) * Math.min(1, dt * 8);
-        orbit.pitch += (0.34 - orbit.pitch) * Math.min(1, dt * 8);
-      }
-
-      const speed = props.spinSpeed.peek();
-      if (!orbit.dragging) {
-        orbit.yaw += dt * speed * 0.45 + orbit.velYaw;
-        orbit.pitch = Math.max(-1.35, Math.min(1.35, orbit.pitch + orbit.velPitch));
-        orbit.velYaw *= 0.92;
-        orbit.velPitch *= 0.92;
-      }
-
-      const vx = bus?.vecX.peek() ?? 0;
-      const vy = bus?.vecY.peek() ?? 0;
-      const finalPitch = Math.max(-1.35, Math.min(1.35, orbit.pitch + vy * 0.25));
-      const finalYaw = orbit.yaw + vx * 0.35;
-
-      camera.position.x = Math.sin(finalYaw) * Math.cos(finalPitch) * orbit.zoom;
-      camera.position.y = Math.sin(finalPitch) * orbit.zoom;
-      camera.position.z = Math.cos(finalYaw) * Math.cos(finalPitch) * orbit.zoom;
-      camera.lookAt(0, 0, 0);
-
-      const amp = props.morphAmp.peek() + shock * 0.85;
-      const posAttr = coreMesh.geometry.attributes.position as THREE.BufferAttribute;
-      const arr = posAttr.array as Float32Array;
-      for (let i = 0; i < arr.length; i += 3) {
-        const bx = basePositions[i];
-        const by = basePositions[i + 1];
-        const bz = basePositions[i + 2];
-        const wave =
-          1 +
-          amp *
-            0.2 *
-            Math.sin(bx * 3.6 + elapsed * 2.6) *
-            Math.cos(by * 3.6 - elapsed * 2.0);
-        arr[i] = bx * wave;
-        arr[i + 1] = by * wave;
-        arr[i + 2] = bz * wave;
-      }
-      posAttr.needsUpdate = true;
-      coreMesh.geometry.computeVertexNormals();
-
-      for (let i = 0; i < SAT_COUNT; i++) {
-        const t = i / SAT_COUNT;
-        const ang = t * Math.PI * 2 + elapsed * (0.28 + speed * 0.22);
-        const r =
-          2.12 +
-          (i % 5) * 0.065 +
-          Math.sin(t * 24 + elapsed * 2.0) * 0.08 * amp +
-          shock * 0.42;
-        const tilt = 0.42;
-        const sx = Math.cos(ang) * r;
-        const sz = Math.sin(ang) * r;
-        const sy = sz * Math.sin(tilt) + Math.cos(ang * 3 + elapsed) * 0.05;
-        dummy.position.set(sx, sy, sz * Math.cos(tilt));
-        dummy.rotation.set(ang, elapsed, 0);
-        dummy.scale.setScalar(i % 12 === 0 ? 1.5 : 0.75);
-        dummy.updateMatrix();
-        satInstanced.setMatrixAt(i, dummy.matrix);
-      }
-      satInstanced.instanceMatrix.needsUpdate = true;
-
-      const coreMat = coreMesh.material as THREE.MeshStandardMaterial;
-      coreMat.wireframe = props.wireframe.peek();
-
-      const cageMat = cageMesh.material as THREE.MeshBasicMaterial;
-      cageMat.opacity = meshHovered ? 0.52 : 0.2;
-
-      cageMesh.rotation.y = -elapsed * 0.2;
-      ringInner.rotation.z = elapsed * 0.35;
-      ringOuter.rotation.x = -elapsed * 0.18;
-
-      const exp = props.exposure.peek();
-      keyLight.position.set(4 + vx * 4, 6 - vy * 4, 5);
-      keyLight.intensity = 1.2 + exp * 3.2 + shock * 2.6;
-      rimLight.intensity = 10 + exp * 22 + shock * 18;
-    },
-  });
-
-  ctx.expose({
-    getState: () => ({
-      yaw: orbit.yaw,
-      pitch: orbit.pitch,
-      zoom: orbit.zoom,
-      hovered: meshHovered,
-    }),
-  });
-
-  return root;
-}, "AtelierStage3D");
-
-/** Extended via .extend(): adds CAD reticle HUD + camera telemetry bar */
-const TelemetryStage3D = AtelierStage3D.extend<
-  { telemetryText: ReadonlySignal<string> },
-  { yaw: number; pitch: number; zoom: number; hovered: boolean }
->((props, ctx, superRender) => {
-  const root = superRender(props);
-  const superHandle = ctx.superHandle as
-    | { getState: () => { yaw: number; pitch: number; zoom: number; hovered: boolean } }
-    | undefined;
-
-  ctx.onCanvasDraw((c, b) => {
-    const st = superHandle?.getState() ?? {
-      yaw: 0,
-      pitch: 0,
-      zoom: 4.7,
-      hovered: false,
     };
-    const pad = 16;
-    const len = 12;
 
-    c.strokeStyle = C.grey;
-    c.lineWidth = st.hovered ? 2 : 1;
-
-    c.beginPath();
-    c.moveTo(b.x + pad, b.y + pad + len);
-    c.lineTo(b.x + pad, b.y + pad);
-    c.lineTo(b.x + pad + len, b.y + pad);
-
-    c.moveTo(b.x + b.w - pad - len, b.y + pad);
-    c.lineTo(b.x + b.w - pad, b.y + pad);
-    c.lineTo(b.x + b.w - pad, b.y + pad + len);
-
-    c.moveTo(b.x + pad, b.y + b.h - pad - len);
-    c.lineTo(b.x + pad, b.y + b.h - pad);
-    c.lineTo(b.x + pad + len, b.y + b.h - pad);
-
-    c.moveTo(b.x + b.w - pad - len, b.y + b.h - pad);
-    c.lineTo(b.x + b.w - pad, b.y + b.h - pad);
-    c.lineTo(b.x + b.w - pad, b.y + b.h - pad - len);
-    c.stroke();
-
-    c.fillStyle = C.grey;
-    c.font = `800 9px ${IridicTheme.fonts.mono}`;
-    c.fillText(
-      `THREE.JS STAGE :: ${props.meshKind.peek()} :: ${st.hovered ? "[CLICK FOR SHOCKWAVE]" : "DRAG ORBIT · SCROLL ZOOM"}`,
-      b.x + pad + 16,
-      b.y + pad + 9
-    );
-
-    c.font = `700 9px ${IridicTheme.fonts.mono}`;
-    c.fillText(
-      `YAW ${(st.yaw % (Math.PI * 2)).toFixed(2)}  ::  PITCH ${st.pitch.toFixed(2)}  ::  DIST ${st.zoom.toFixed(2)}M  ::  ${props.telemetryText.peek()}`,
-      b.x + pad + 16,
-      b.y + b.h - pad - 3
-    );
-  }, root, "over");
-
-  return root;
-}, "TelemetryStage3D");
-
-/* ============================================================================
- * ROOT WORKSTATION COMPOSITION
- * ========================================================================== */
-const WorkstationRoot = defineComponent<{
-  app: IridicApp;
-  sysTelemetry: Signal<SystemTelemetry>;
-}>((props, ctx) => {
-  const { app, sysTelemetry } = props;
-
-  const spinSpeed = ctx.signal(1.35);
-  const morphAmp = ctx.signal(0.5);
-  const fieldGravity = ctx.signal(1.0);
-  const exposure = ctx.signal(0.75);
-  const wireframe = ctx.signal(false);
-  const swarmMode = ctx.signal<SwarmMode>("LATTICE");
-  const meshKind = ctx.signal<MeshKind>("MONOLITH");
-  const cameraPreset = ctx.signal<CameraPreset>("ISO");
-  const vecX = ctx.signal(0.0);
-  const vecY = ctx.signal(0.0);
-  const shockPulse = ctx.signal(0.0);
-  const commandInput = ctx.signal("LATTICE // LOCKED");
-  const inspectorOpen = ctx.signal(false);
-
-  const leftPaneW = ctx.signal(Math.max(480, Math.floor((window.innerWidth - 36) * 0.44)));
-  const workspaceH = ctx.signal(Math.max(600, window.innerHeight - 62));
-
-  ctx.provide(WorkstationBusKey, { shockPulse, vecX, vecY });
-  ctx.use(usePulseDecay, { pulse: shockPulse, rate: 1.85 });
-
-  const telemetryText = ctx.computed(
-    () =>
-      `${app.fps.value} FPS · ${app.stats.value.activeNodes} NODES · ${app.frameTimeMs.value}ms`
-  );
-
-  const PAD = 16;
-  const innerW = ctx.computed(() => Math.max(360, leftPaneW.value - PAD * 2));
-  const col4W = ctx.computed(() => Math.floor((innerW.value - 24) / 4));
-  const col4LastW = ctx.computed(() => innerW.value - (col4W.value * 3 + 24));
-  const headerLabelW = ctx.computed(() => Math.max(140, innerW.value - 196));
-  const switchW = ctx.computed(() => Math.max(130, innerW.value - 196));
-  const cmdInputW = ctx.computed(() => Math.max(120, innerW.value - 236));
-  const specW = ctx.computed(() => Math.max(170, innerW.value - 156));
-  const chamberH = ctx.computed(() => Math.max(150, workspaceH.value - 495));
-
-  const executeCommand = (rawCmd: string) => {
-    const cmd = rawCmd.trim().toUpperCase();
-    if (!cmd) return;
-    if (cmd.includes("HELIX")) swarmMode.set("HELIX");
-    else if (cmd.includes("VORTEX")) swarmMode.set("VORTEX");
-    else if (cmd.includes("SINGULARITY") || cmd.includes("IMPLODE")) {
-      swarmMode.set("SINGULARITY");
-    } else if (cmd.includes("LATTICE") || cmd.includes("MATRIX")) {
-      swarmMode.set("LATTICE");
-    } else if (cmd.includes("WIRE")) wireframe.update((v) => !v);
-    else if (cmd.includes("SHOCK") || cmd.includes("PULSE")) shockPulse.set(1.0);
-    else if (cmd.includes("KNOT")) meshKind.set("KNOT");
-    else if (cmd.includes("GYRO")) meshKind.set("GYRO");
-    else if (cmd.includes("CRYSTAL")) meshKind.set("CRYSTAL");
-    else if (cmd.includes("MONOLITH")) meshKind.set("MONOLITH");
-    else if (cmd.includes("RESET")) {
-      spinSpeed.set(1.35);
-      morphAmp.set(0.5);
-      fieldGravity.set(1.0);
-      exposure.set(0.75);
-      wireframe.set(false);
-      swarmMode.set("LATTICE");
-      meshKind.set("MONOLITH");
-      cameraPreset.set("ISO");
-      vecX.set(0);
-      vecY.set(0);
-      shockPulse.set(0.9);
-    }
-  };
-
-  const exportPresetToDisk = async () => {
-    const payload = JSON.stringify(
+    const stagePane = ui.box(
       {
-        engine: "IRIDIC",
-        timestamp: new Date().toISOString(),
-        state: {
-          spinSpeed: spinSpeed.peek(),
-          morphAmp: morphAmp.peek(),
-          fieldGravity: fieldGravity.peek(),
-          exposure: exposure.peek(),
-          wireframe: wireframe.peek(),
-          swarmMode: swarmMode.peek(),
-          meshKind: meshKind.peek(),
-          cameraPreset: cameraPreset.peek(),
-          vecX: vecX.peek(),
-          vecY: vecY.peek(),
+        radius: 0,
+        bg: () => colors.value.surface,
+        borderColor: () => colors.value.border,
+        borderWidth: 1,
+      },
+      [cadCanvas]
+    );
+
+    const workspace = ui.splitPane(
+      {
+        x: 14,
+        y: 56,
+        ratio: signal(0.32),
+        onPaneResize: (w1, w2, h) => {
+          leftW.set(w1);
+          rightW.set(w2);
+          paneH.set(h);
         },
       },
-      null,
-      2
+      inspectorPane,
+      stagePane
     );
-    const saved = await iridicDesktop.saveFileDialog({
-      title: "Export Iridic Atelier Preset",
-      defaultPath: "iridic-atelier-preset.json",
-      filters: [{ name: "Iridic Preset", extensions: ["json"] }],
-      content: payload,
-    });
-    if (saved) {
-      commandInput.set(`SAVED // ${saved.split(/[\\/]/).pop()}`);
-    }
-  };
 
-  const importPresetFromDisk = async () => {
-    const files = await iridicDesktop.openFileDialog({
-      title: "Load Iridic Atelier Preset",
-      filters: [{ name: "Iridic Preset", extensions: ["json"] }],
-      readContent: true,
-    });
-    if (files.length === 0 || !files[0].content) return;
-    try {
-      const parsed = JSON.parse(files[0].content);
-      const st = parsed.state ?? parsed;
-      if (typeof st.spinSpeed === "number") spinSpeed.set(st.spinSpeed);
-      if (typeof st.morphAmp === "number") morphAmp.set(st.morphAmp);
-      if (typeof st.fieldGravity === "number") fieldGravity.set(st.fieldGravity);
-      if (typeof st.exposure === "number") exposure.set(st.exposure);
-      if (typeof st.wireframe === "boolean") wireframe.set(st.wireframe);
-      if (st.swarmMode) swarmMode.set(st.swarmMode);
-      if (st.meshKind) meshKind.set(st.meshKind);
-      if (st.cameraPreset) cameraPreset.set(st.cameraPreset);
-      if (typeof st.vecX === "number") vecX.set(st.vecX);
-      if (typeof st.vecY === "number") vecY.set(st.vecY);
-      shockPulse.set(1.0);
-      commandInput.set(`LOADED // ${files[0].name}`);
-    } catch {
-      commandInput.set("ERR // INVALID JSON");
-    }
-  };
-
-  const omegaDialNode = ctx.component(OverdriveVernierDial, {
-    label: "OMEGA",
-    unit: " r/s",
-    value: spinSpeed,
-    defaultValue: 1.35,
-    min: 0,
-    max: 4.5,
-    step: 0.05,
-    threshold: 3.2,
-    width: col4W,
-  });
-
-  const titleBar = ctx.component(DesktopTitleBar, {
-    title: "IRIDIC // ATELIER",
-    subtitle: telemetryText,
-  });
-
-  const cmdInputNode = ctx.input({
-    value: commandInput,
-    width: cmdInputW,
-    height: 32,
-    placeholder: "LATTICE / HELIX / VORTEX / PULSE / RESET",
-  });
-  if (cmdInputNode.domElement instanceof HTMLInputElement) {
-    const inp = cmdInputNode.domElement;
-    inp.style.background = C.black;
-    inp.style.color = C.grey;
-    inp.style.border = `1px solid ${C.grey}`;
-    inp.style.borderRadius = "0px";
-    inp.style.fontSize = "10px";
-    inp.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") executeCommand(inp.value);
-    });
-  }
-
-  const domPortalNode = ctx.mountDom(
-    `<div style="display:flex;align-items:center;justify-content:space-between;padding:0 10px;background:#000000;border:1px solid #8d8d8d;border-radius:0px;color:#8d8d8d;font:800 9px ${IridicTheme.fonts.mono};"><span>DOM PORTAL</span><span>[SYNC]</span></div>`,
-    { width: 152, height: 32 }
-  );
-
-  const controlDeck = ctx.col(
-    {
-      width: leftPaneW,
-      height: workspaceH,
-      bg: C.black,
-      borderColor: C.grey,
-      borderWidth: 1,
-      radius: 0,
-      gap: 10,
-    },
-    [
-      ctx.row({ x: PAD, y: PAD, width: innerW, height: 26, gap: 6 }, [
-        ctx.text({
-          y: 3,
-          width: headerLabelW,
-          height: 20,
-          text: "01 // HARMONIC & FIELD INSTRUMENTATION",
-          color: C.grey,
-          size: 10,
-          weight: 800,
-          mono: true,
-        }),
-        ctx.component(SquareActuator, {
-          label: "SAVE",
-          classification: "utility",
-          width: 58,
-          height: 26,
-          onClick: () => void exportPresetToDisk(),
-        }),
-        ctx.component(SquareActuator, {
-          label: "LOAD",
-          classification: "utility",
-          width: 58,
-          height: 26,
-          onClick: () => void importPresetFromDisk(),
-        }),
-        ctx.component(SquareActuator, {
-          label: "ARENA",
-          classification: "utility",
-          width: 68,
-          height: 26,
-          onClick: () => inspectorOpen.set(true),
-        }),
-      ]),
-
-      ctx.row({ x: PAD, width: innerW, height: 104, gap: 8 }, [
-        omegaDialNode,
-        ctx.component(SquareVernierDial, {
-          label: "HARMONIC",
-          unit: "",
-          value: morphAmp,
-          defaultValue: 0.5,
-          min: 0,
-          max: 1.5,
-          step: 0.02,
-          width: col4W,
-        }),
-        ctx.component(SquareVernierDial, {
-          label: "FIELD",
-          unit: " G",
-          value: fieldGravity,
-          defaultValue: 1.0,
-          min: 0,
-          max: 2.2,
-          step: 0.05,
-          width: col4W,
-        }),
-        ctx.component(SquareVernierDial, {
-          label: "LUMEN",
-          unit: " EV",
-          value: exposure,
-          defaultValue: 0.75,
-          min: 0.1,
-          max: 1.5,
-          step: 0.02,
-          width: col4LastW,
-        }),
-      ]),
-
-      ctx.row({ x: PAD, width: innerW, height: 30, gap: 8 }, [
-        ctx.component(SquareActuator, {
-          label: () => (swarmMode.value === "LATTICE" ? "[■] LATTICE" : "LATTICE"),
-          active: () => swarmMode.value === "LATTICE",
-          width: col4W,
-          onClick: () => swarmMode.set("LATTICE"),
-        }),
-        ctx.component(SquareActuator, {
-          label: () => (swarmMode.value === "HELIX" ? "[■] HELIX" : "HELIX"),
-          active: () => swarmMode.value === "HELIX",
-          width: col4W,
-          onClick: () => swarmMode.set("HELIX"),
-        }),
-        ctx.component(SquareActuator, {
-          label: () => (swarmMode.value === "VORTEX" ? "[■] VORTEX" : "VORTEX"),
-          active: () => swarmMode.value === "VORTEX",
-          width: col4W,
-          onClick: () => swarmMode.set("VORTEX"),
-        }),
-        ctx.component(SquareActuator, {
-          label: () =>
-            swarmMode.value === "SINGULARITY" ? "[■] SINGULARITY" : "SINGULARITY",
-          active: () => swarmMode.value === "SINGULARITY",
-          width: col4LastW,
-          onClick: () => swarmMode.set("SINGULARITY"),
-        }),
-      ]),
-
-      ctx.row({ x: PAD, width: innerW, height: 30, gap: 8 }, [
-        ctx.component(SquareActuator, {
-          label: () => (meshKind.value === "MONOLITH" ? "[■] MONOLITH" : "MONOLITH"),
-          active: () => meshKind.value === "MONOLITH",
-          width: col4W,
-          onClick: () => meshKind.set("MONOLITH"),
-        }),
-        ctx.component(SquareActuator, {
-          label: () => (meshKind.value === "KNOT" ? "[■] KNOT" : "KNOT"),
-          active: () => meshKind.value === "KNOT",
-          width: col4W,
-          onClick: () => meshKind.set("KNOT"),
-        }),
-        ctx.component(SquareActuator, {
-          label: () => (meshKind.value === "GYRO" ? "[■] GYRO" : "GYRO"),
-          active: () => meshKind.value === "GYRO",
-          width: col4W,
-          onClick: () => meshKind.set("GYRO"),
-        }),
-        ctx.component(SquareActuator, {
-          label: () => (meshKind.value === "CRYSTAL" ? "[■] CRYSTAL" : "CRYSTAL"),
-          active: () => meshKind.value === "CRYSTAL",
-          width: col4LastW,
-          onClick: () => meshKind.set("CRYSTAL"),
-        }),
-      ]),
-
-      ctx.divider({ x: PAD, width: innerW, color: C.grey }),
-
-      ctx.row({ x: PAD, width: innerW, height: 30, gap: 8 }, [
-        ctx.component(SquareRockerSwitch, {
-          checked: wireframe,
-          label: "WIREFRAME MESH",
-          width: switchW,
-        }),
-        ctx.component(PrimaryActionButton, {
-          label: "SHOCKWAVE",
-          width: 104,
-          onClick: () => {
-            shockPulse.set(1.0);
-            getComponentHandle<{ pulse: () => void }>(omegaDialNode)?.pulse();
-          },
-        }),
-        ctx.component(SquareActuator, {
-          label: "RESET",
-          classification: "utility",
-          width: 76,
-          onClick: () => executeCommand("RESET"),
-        }),
-      ]),
-
-      ctx.row({ x: PAD, width: innerW, height: 32, gap: 8 }, [
-        cmdInputNode,
-        ctx.component(PrimaryActionButton, {
-          label: "EXEC",
-          width: 68,
-          height: 32,
-          onClick: () => executeCommand(commandInput.peek()),
-        }),
-        domPortalNode,
-      ]),
-
-      ctx.row({ x: PAD, width: innerW, height: 118, gap: 8 }, [
-        ctx.component(SquareHarmonicScope, {
-          width: specW,
-          height: 118,
-          spinSpeed,
-          morphAmp,
-        }),
-        ctx.component(SquareVectorPad, {
-          vecX,
-          vecY,
-          width: 148,
-          height: 118,
-        }),
-      ]),
-
-      ctx.box({ x: PAD, width: innerW, height: chamberH, bg: C.clear, radius: 0 }, [
-        ctx.component(KineticChamber, {
-          width: innerW,
-          height: chamberH,
-          mode: swarmMode,
-          gravity: fieldGravity,
-        }),
-      ]),
-    ]
-  );
-
-  const stage3D = ctx.component(TelemetryStage3D, {
-    spinSpeed,
-    morphAmp,
-    exposure,
-    wireframe,
-    meshKind,
-    cameraPreset,
-    telemetryText,
-  });
-
-  const workspace = ctx.splitPane(
-    {
-      anchor:
-        AnchorFlags.LEFT |
-        AnchorFlags.RIGHT |
-        AnchorFlags.TOP |
-        AnchorFlags.BOTTOM,
-      x: 14,
-      y: 48,
-      ratio: signal(0.44),
-      onPaneResize: (leftW, _rightW, h) => {
-        leftPaneW.set(leftW);
-        workspaceH.set(h);
+    const dialog = ui.modal(
+      {
+        open: modalOpen,
+        width: 440,
+        height: 220,
+        radius: 0,
+        bg: () => colors.value.surface,
+        borderColor: () => colors.value.border,
       },
-    },
-    controlDeck,
-    stage3D
-  );
+      [
+        ui.col({ x: 16, y: 16, gap: 10 }, [
+          ui.heading({
+            level: 3,
+            size: 13,
+            mono: true,
+            text: "SERIALIZED CAD SCENE GRAPH",
+            color: () => colors.value.text,
+          }),
+          ui.text({
+            size: 10,
+            mono: true,
+            wrap: true,
+            selectable: true,
+            width: 408,
+            text: () =>
+              JSON.stringify({
+                nodes: nodes.map((n) => ({ id: n.id, label: n.label, x: n.tx, y: n.ty })),
+                edges,
+              }),
+            color: () => colors.value.text,
+          }),
+          ui.row({ gap: 8 }, [
+            ui.button({
+              width: 110,
+              height: 26,
+              radius: 0,
+              label: () => (copiedFlag.value ? "COPIED!" : "COPY JSON"),
+              bg: () => colors.value.accent,
+              color: () => colors.value.bg,
+              borderColor: () => colors.value.border,
+              onClick: () => {
+                const payload = JSON.stringify({ nodes, edges }, null, 2);
+                navigator.clipboard?.writeText(payload);
+                copiedFlag.set(true);
+              },
+            }),
+            ui.button({
+              width: 96,
+              height: 26,
+              radius: 0,
+              label: "CLOSE",
+              bg: () => colors.value.surface,
+              color: () => colors.value.text,
+              borderColor: () => colors.value.border,
+              onClick: () => modalOpen.set(false),
+            }),
+          ]),
+        ]),
+      ]
+    );
 
-  const modal = ctx.modal(
-    {
-      open: inspectorOpen,
-      width: 460,
-      height: 256,
-      radius: 0,
-      bg: C.black,
-      borderColor: C.grey,
-    },
-    [
-      ctx.heading({
-        x: 24,
-        y: 22,
-        text: "LINEAR ARENA & HOST HARDWARE TELEMETRY",
-        size: 13,
-        color: C.grey,
-      }),
-      ctx.divider({ x: 24, width: 412, color: C.grey }),
-      ctx.text({
-        x: 24,
-        text: ctx.computed(
-          () =>
-            `ACTIVE NODES :: ${app.stats.value.activeNodes.toLocaleString()} / 262,144`
-        ),
-        mono: true,
-        color: C.grey,
-        width: 412,
-      }),
-      ctx.text({
-        x: 24,
-        text: ctx.computed(
-          () =>
-            `ARENA MEMORY :: ${(app.stats.value.arenaBytesUsed / 1024).toFixed(1)} KB / 112.0 MB`
-        ),
-        mono: true,
-        color: C.grey,
-        width: 412,
-      }),
-      ctx.text({
-        x: 24,
-        text: ctx.computed(
-          () =>
-            `HOST RUNTIME :: ${sysTelemetry.value.runtime.toUpperCase()} (${sysTelemetry.value.platform})`
-        ),
-        mono: true,
-        color: C.grey,
-        width: 412,
-      }),
-      ctx.text({
-        x: 24,
-        text: ctx.computed(
-          () =>
-            `HOST SILICON :: ${sysTelemetry.value.cpuCores} CORES · ${sysTelemetry.value.freeMemoryMB} / ${sysTelemetry.value.totalMemoryMB} MB RAM`
-        ),
-        mono: true,
-        color: C.grey,
-        width: 412,
-      }),
-      ctx.component(PrimaryActionButton, {
-        x: 24,
-        label: "DISMISS",
-        width: 128,
-        onClick: () => inspectorOpen.set(false),
-      } as any),
-    ]
-  );
-
-  return [titleBar, workspace, modal];
-}, "WorkstationRoot");
-
-/* ============================================================================
- * MAIN ENTRYPOINT
- * ========================================================================== */
-async function main(): Promise<void> {
-  const app = await IridicApp.create({
-    maxNodes: 262_144,
-    backend: BackendMode.AUTO,
-    seo: {
-      title: "IRIDIC // Zero-VDOM 4-Plane WebGPU & WASM SIMD128 Architecture",
-      description:
-        "Deterministic 112 MB C++20 LinearArena, 4-wide WASM SIMD128 spring physics, and single-draw WGSL SDF UI runtime.",
-      keywords: ["WebGPU UI", "WASM SIMD128", "Zero-VDOM", "Iridic"],
-    },
+    return [topBar, workspace, dialog];
   });
 
-  const sysTelemetry = signal<SystemTelemetry>({
-    runtime: iridicDesktop.isDesktop.peek() ? "electron" : "web",
-    platform: "Detecting...",
-    arch: "wasm32-simd128",
-    cpuModel: "Detecting...",
-    cpuCores: 0,
-    totalMemoryMB: 0,
-    freeMemoryMB: 0,
-  });
-  void iridicDesktop
-    .getSystemTelemetry()
-    .then((hw: SystemTelemetry) => sysTelemetry.set(hw));
-
-  app.mount(() => WorkstationRoot({ app, sysTelemetry }));
+  return app;
 }
 
-main();
+if (typeof window !== "undefined") {
+  mountDemoApp();
+}

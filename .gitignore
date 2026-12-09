@@ -10,6 +10,12 @@ kernel/build.ps1
 kernel/build.sh
 package-lock.json
 
+examples/bare_metal_new.ts
+examples/demo_new.ts
+examples/fx_stud_new.ts
+examples/docs_lite_new.ts
+examples/visual_fx_studio.ts
+
 # Optional: common OS & environment files
 .DS_Store
 Thumbs.db

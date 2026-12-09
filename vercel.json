@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "functions": {
+    "api/server.mjs": {
+      "includeFiles": "{dist/**,kernel/**,node_modules/three/**}"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api/server.mjs"
+    }
+  ]
+}
