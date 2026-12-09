@@ -1,26 +1,88 @@
 {
   "name": "iridic",
-  "version": "0.1.0",
+  "version": "0.7.0",
+  "description": "Zero-VDOM 4-Plane WebGPU, Three.js, Canvas2D & WASM SIMD128 UI runtime for Web and Electron.",
   "type": "module",
-  "main": "dist/desktop/electron_main.js",
+  "sideEffects": false,
+  "main": "./dist/ui/index.js",
+  "module": "./dist/ui/index.js",
+  "types": "./dist/ui/index.d.ts",
   "exports": {
-    ".": "./dist/bridge/index.js"
+    ".": {
+      "types": "./dist/ui/index.d.ts",
+      "import": "./dist/ui/index.js"
+    },
+    "./ui": {
+      "types": "./dist/ui/index.d.ts",
+      "import": "./dist/ui/index.js"
+    },
+    "./bridge": {
+      "types": "./dist/bridge/index.d.ts",
+      "import": "./dist/bridge/index.js"
+    },
+    "./desktop": {
+      "types": "./dist/desktop/index.d.ts",
+      "import": "./dist/desktop/index.js"
+    },
+    "./desktop/electron_main": {
+      "types": "./dist/desktop/electron_main.d.ts",
+      "import": "./dist/desktop/electron_main.js"
+    },
+    "./desktop/electron_preload": {
+      "types": "./dist/desktop/electron_preload.d.ts",
+      "import": "./dist/desktop/electron_preload.js"
+    },
+    "./kernel": {
+      "types": "./dist/bridge/iridic_kernel.d.ts",
+      "import": "./dist/iridic_kernel.mjs"
+    },
+    "./kernel/wasm": "./dist/iridic_kernel.wasm"
   },
+  "files": [
+    "dist/ui",
+    "dist/bridge",
+    "dist/desktop",
+    "dist/iridic_kernel.mjs",
+    "dist/iridic_kernel.wasm"
+  ],
   "scripts": {
-    "build:ts": "tsc -p tsconfig.json",
-    "desktop": "electron .",
-    "pack": "node cli/pack_desktop.mjs"
+    "build": "tsc -p tsconfig.json && npm run postbuild",
+    "postbuild": "node -e \"import('node:fs').then(fs => fs.copyFileSync('bridge/iridic_kernel.d.ts', 'dist/bridge/iridic_kernel.d.ts'))\"",
+    "prepublishOnly": "npm run build"
   },
-  "dependencies": {
-    "three": "^0.170.0",
-    "webgpu": "^0.6.2"
+  "peerDependencies": {
+    "electron": ">=28.0.0",
+    "three": ">=0.160.0"
+  },
+  "peerDependenciesMeta": {
+    "electron": {
+      "optional": true
+    }
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.0.0",
     "@types/three": "^0.170.0",
-    "@webgpu/types": "^0.1.74",
-    "electron": "^45.6.1",
+    "@webgpu/types": "^0.1.50",
+    "electron": "^33.0.0",
     "esbuild": "^0.24.0",
+    "three": "^0.170.0",
     "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "webgpu",
+    "wasm",
+    "simd128",
+    "threejs",
+    "zero-vdom",
+    "ui-framework",
+    "electron",
+    "signals"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "iridic": "file:iridic-0.7.0.tgz"
   }
 }

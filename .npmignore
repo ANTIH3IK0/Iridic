@@ -1,0 +1,27 @@
+# Repo-only source directories (ship compiled dist/ instead)
+bridge/
+desktop/
+ui/
+examples/
+kernel/
+api/
+
+# Compiled example bundles
+dist/examples/
+
+# Internal tooling, dev server & hosting config
+_internal/
+dev_server.mjs
+vercel.json
+build.ps1
+build.sh
+tsconfig.json
+package-lock.json
+file-map.txt
+
+# OS & environment artifacts
+.env
+.env.*
+.DS_Store
+Thumbs.db
+*.tgz

@@ -3,13 +3,14 @@
 
 # Build & internal directories
 _internal/
-# dist/
+dist/
 
 # Specific kernel build scripts
 kernel/build.ps1
 kernel/build.sh
 package-lock.json
 
+examples/
 examples/bare_metal_new.ts
 examples/demo_new.ts
 examples/fx_stud_new.ts
@@ -22,3 +23,6 @@ Thumbs.db
 .env
 
 node_modules/
+file-map.txt
+
+api/

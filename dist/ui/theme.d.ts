@@ -1,3 +1,4 @@
+export type FontRole = "sans" | "mono" | "display";
 export type ColorInput = number | string;
 export interface SpringPreset {
     readonly stiffness: number;
@@ -53,10 +54,6 @@ export declare const IridicTheme: {
         readonly textMuted: "#5E6572";
         readonly textInverse: "#050506";
     };
-    readonly fonts: {
-        readonly sans: "\"Inter\", \"SF Pro Display\", \"Segoe UI\", system-ui, -apple-system, sans-serif";
-        readonly mono: "\"JetBrains Mono\", \"SF Mono\", \"Fira Code\", \"Cascadia Code\", ui-monospace, monospace";
-    };
     readonly radii: {
         readonly none: 0;
         readonly xs: 3;
@@ -65,5 +62,16 @@ export declare const IridicTheme: {
         readonly lg: 14;
         readonly pill: 999;
     };
+    readonly fonts: {
+        readonly sans: string;
+        readonly mono: string;
+        readonly display: string;
+        readonly signals: {
+            readonly sans: import("./signals.js").Signal<string>;
+            readonly mono: import("./signals.js").Signal<string>;
+            readonly display: import("./signals.js").Signal<string>;
+        };
+    };
+    readonly setFont: (role: FontRole, family: string, fallback?: string) => void;
 };
 export declare function resolveColor(input: ColorInput, alphaOverride?: number): number;

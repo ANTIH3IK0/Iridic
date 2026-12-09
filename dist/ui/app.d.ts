@@ -1,7 +1,9 @@
 import { BackendMode, IridicKernel } from "../bridge/index.js";
+import { type AssetKind, type AssetKindMap, type CustomFontOptions, type IridicPlugin } from "./assets.js";
 import type { IridicComponent } from "./component.js";
 import { IridicNode } from "./node.js";
 import { ReactiveProp, Signal } from "./signals.js";
+export type ThemeFontRole = "sans" | "mono" | "display";
 export interface IridicThemeColors {
     bg: string;
     surface: string;
@@ -15,7 +17,9 @@ export declare const IridicTheme: {
     fonts: {
         sans: string;
         mono: string;
+        display?: string;
     };
+    setFont: (role: ThemeFontRole, family: string, fallback?: string) => void;
 };
 export declare const resolveColor: (color: string, opacity?: number) => number;
 export type SeoTag = "h1" | "h2" | "h3" | "h4" | "p" | "span" | "code" | "pre" | "button" | "label" | "header" | "nav" | "main" | "section" | "article" | "aside" | "footer" | "div";
@@ -35,6 +39,7 @@ export interface IridicAppOptions {
     container?: HTMLElement;
     clearColor?: string;
     theme?: Partial<IridicThemeColors>;
+    fonts?: Partial<Record<ThemeFontRole, string>>;
     seo?: SeoMetaOptions;
 }
 export interface IridicStats {
@@ -98,6 +103,8 @@ export interface TextProps extends BaseBoxProps {
     size?: number;
     weight?: number;
     mono?: boolean;
+    fontFamily?: ReactiveProp<string>;
+    fontRole?: ThemeFontRole;
     align?: "left" | "center" | "right";
     wrap?: boolean;
 }
@@ -108,6 +115,7 @@ export interface BadgeProps extends BaseBoxProps {
     text: ReactiveProp<string>;
     accent?: ReactiveProp<string>;
     textColor?: ReactiveProp<string>;
+    fontFamily?: ReactiveProp<string>;
 }
 export interface DividerProps extends BaseBoxProps {
     color?: ReactiveProp<string>;
@@ -118,12 +126,14 @@ export interface ButtonProps extends BaseBoxProps {
     text?: ReactiveProp<string>;
     color?: ReactiveProp<string>;
     accent?: ReactiveProp<string>;
+    fontFamily?: ReactiveProp<string>;
     variant?: string;
 }
 export interface ToggleProps extends BaseBoxProps {
     checked: Signal<boolean>;
     label?: ReactiveProp<string>;
     accent?: ReactiveProp<string>;
+    fontFamily?: ReactiveProp<string>;
 }
 export interface SliderProps extends BaseBoxProps {
     value: Signal<number>;
@@ -136,6 +146,7 @@ export interface InputProps extends BaseBoxProps {
     value: Signal<string>;
     placeholder?: string;
     color?: ReactiveProp<string>;
+    fontFamily?: ReactiveProp<string>;
 }
 export interface CanvasProps extends BaseBoxProps {
     draw?: (ctx: CanvasRenderingContext2D, bounds: {
@@ -194,6 +205,9 @@ export declare class IridicApp {
     private clearColor;
     private threeRenderer;
     private readonly threeEntries;
+    private readonly beforeFrameHooks;
+    private readonly afterFrameHooks;
+    private readonly pluginCleanups;
     private rootNodes;
     private hoveredNode;
     private rafId;
@@ -208,6 +222,27 @@ export declare class IridicApp {
     private seoDirty;
     private lastKnownNodeCount;
     private constructor();
+    /**
+     * Registers a runtime plugin with pre-frame and post-frame lifecycle hooks.
+     */
+    use(plugin: IridicPlugin): this;
+    /**
+     * Loads a custom font (.woff2, .ttf, .otf) into `document.fonts` and refreshes
+     * Canvas2D and selectable DOM text metrics immediately.
+     */
+    loadFont(family: string, source: string | BufferSource, options?: CustomFontOptions): Promise<FontFace>;
+    /**
+     * Dynamically loads an external UMD/IIFE JS library and resolves `window[globalName]`.
+     */
+    loadScript<T = unknown>(url: string, globalName?: string): Promise<T>;
+    /**
+     * Loads and caches custom assets (`image`, `bitmap`, `text`/WGSL, `json`, `arrayBuffer`, `wasm`).
+     */
+    loadAsset<K extends AssetKind>(url: string, kind: K, wasmImports?: WebAssembly.Imports): Promise<AssetKindMap[K]>;
+    /**
+     * Forces selectable DOM text layers to recalculate glyph bounds after custom fonts load.
+     */
+    refreshFonts(): void;
     setClearColor(color: string): void;
     setTheme(colors: Partial<IridicThemeColors>): void;
     private ensureSelectionStyles;

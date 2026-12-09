@@ -6,6 +6,15 @@ import {
   IridicKernel,
   NodeFlags,
 } from "../bridge/index.js";
+import {
+  loadAsset,
+  loadFont,
+  loadScript,
+  type AssetKind,
+  type AssetKindMap,
+  type CustomFontOptions,
+  type IridicPlugin,
+} from "./assets.js";
 import type { IridicComponent, ThreeMountSpec } from "./component.js";
 import { IridicNode } from "./node.js";
 import * as PrimitivesMod from "./primitives.js";
@@ -19,6 +28,8 @@ import {
 /* ============================================================================
  * THEME & COLOR HELPERS
  * ========================================================================== */
+export type ThemeFontRole = "sans" | "mono" | "display";
+
 export interface IridicThemeColors {
   bg: string;
   surface: string;
@@ -28,10 +39,9 @@ export interface IridicThemeColors {
   [key: string]: string;
 }
 
-export const IridicTheme: {
-  colors: IridicThemeColors;
-  fonts: { sans: string; mono: string };
-} = (PrimitivesMod as any).IridicTheme ?? {
+const themeFontVersion = signal(0);
+
+const rawTheme = (PrimitivesMod as any).IridicTheme ?? {
   colors: {
     bg: "#000000",
     surface: "#000000",
@@ -42,8 +52,58 @@ export const IridicTheme: {
   fonts: {
     sans: "system-ui, -apple-system, sans-serif",
     mono: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+    display: "system-ui, -apple-system, sans-serif",
   },
 };
+
+const baseSetFont =
+  typeof rawTheme.setFont === "function"
+    ? rawTheme.setFont.bind(rawTheme)
+    : (role: ThemeFontRole, family: string, fallback?: string): void => {
+        const quoted =
+          family.includes(" ") && !family.startsWith('"')
+            ? `"${family}"`
+            : family;
+        const stack =
+          fallback ??
+          (role === "mono"
+            ? "ui-monospace, monospace"
+            : "system-ui, sans-serif");
+        const full = `${quoted}, ${stack}`;
+        if (rawTheme.fonts) {
+          rawTheme.fonts[role] = full;
+        }
+      };
+
+rawTheme.setFont = (
+  role: ThemeFontRole,
+  family: string,
+  fallback?: string
+): void => {
+  baseSetFont(role, family, fallback);
+  themeFontVersion.update((v) => v + 1);
+  activeAppInstance?.refreshFonts();
+};
+
+export const IridicTheme: {
+  colors: IridicThemeColors;
+  fonts: { sans: string; mono: string; display?: string };
+  setFont: (role: ThemeFontRole, family: string, fallback?: string) => void;
+} = rawTheme;
+
+function resolveNodeFontFamily(
+  fontFamily?: ReactiveProp<string>,
+  mono?: boolean,
+  fontRole?: ThemeFontRole
+): string {
+  const explicit = peekProp(fontFamily, "");
+  if (explicit && explicit.trim()) return explicit;
+  if (mono || fontRole === "mono") return IridicTheme.fonts.mono;
+  if (fontRole === "display") {
+    return IridicTheme.fonts.display ?? IridicTheme.fonts.sans;
+  }
+  return IridicTheme.fonts.sans;
+}
 
 function getDefaultTextColor(): string {
   const c = IridicTheme?.colors ?? {};
@@ -138,6 +198,7 @@ export interface IridicAppOptions {
   container?: HTMLElement;
   clearColor?: string;
   theme?: Partial<IridicThemeColors>;
+  fonts?: Partial<Record<ThemeFontRole, string>>;
   seo?: SeoMetaOptions;
 }
 
@@ -206,6 +267,8 @@ export interface TextProps extends BaseBoxProps {
   size?: number;
   weight?: number;
   mono?: boolean;
+  fontFamily?: ReactiveProp<string>;
+  fontRole?: ThemeFontRole;
   align?: "left" | "center" | "right";
   wrap?: boolean;
 }
@@ -218,6 +281,7 @@ export interface BadgeProps extends BaseBoxProps {
   text: ReactiveProp<string>;
   accent?: ReactiveProp<string>;
   textColor?: ReactiveProp<string>;
+  fontFamily?: ReactiveProp<string>;
 }
 
 export interface DividerProps extends BaseBoxProps {
@@ -230,6 +294,7 @@ export interface ButtonProps extends BaseBoxProps {
   text?: ReactiveProp<string>;
   color?: ReactiveProp<string>;
   accent?: ReactiveProp<string>;
+  fontFamily?: ReactiveProp<string>;
   variant?: string;
 }
 
@@ -237,6 +302,7 @@ export interface ToggleProps extends BaseBoxProps {
   checked: Signal<boolean>;
   label?: ReactiveProp<string>;
   accent?: ReactiveProp<string>;
+  fontFamily?: ReactiveProp<string>;
 }
 
 export interface SliderProps extends BaseBoxProps {
@@ -251,6 +317,7 @@ export interface InputProps extends BaseBoxProps {
   value: Signal<string>;
   placeholder?: string;
   color?: ReactiveProp<string>;
+  fontFamily?: ReactiveProp<string>;
 }
 
 export interface CanvasProps extends BaseBoxProps {
@@ -602,6 +669,8 @@ interface AttachedTextDomOptions {
   size?: number;
   weight?: number;
   mono?: boolean;
+  fontFamily?: ReactiveProp<string>;
+  fontRole?: ThemeFontRole;
   align?: "left" | "center" | "right";
   wrap?: boolean;
   priority?: "high" | "normal" | "live";
@@ -656,13 +725,16 @@ function attachTextDomLayer(
   } else if (effectiveSelectable) {
     const size = options.size ?? 12;
     const weight = options.weight ?? 500;
-    const family = options.mono ? IridicTheme.fonts.mono : IridicTheme.fonts.sans;
     const align = options.align ?? "left";
 
     el.style.position = "absolute";
     el.style.left = "0px";
     el.style.top = "0px";
-    el.style.fontFamily = family;
+    el.style.fontFamily = resolveNodeFontFamily(
+      options.fontFamily,
+      options.mono,
+      options.fontRole
+    );
     el.style.fontSize = `${size}px`;
     el.style.fontWeight = String(weight);
     el.style.textAlign = align;
@@ -674,6 +746,27 @@ function attachTextDomLayer(
     el.style.overflow = "visible";
     el.style.whiteSpace = options.wrap ? "pre-wrap" : "nowrap";
     el.style.willChange = "transform";
+
+    const stopFontEffect = effect(() => {
+      void themeFontVersion.value;
+      const explicit = readProp(options.fontFamily, "");
+      if (explicit && explicit.trim()) {
+        el.style.fontFamily = explicit;
+      } else if (options.mono || options.fontRole === "mono") {
+        el.style.fontFamily = IridicTheme.fonts.mono;
+      } else if (options.fontRole === "display") {
+        el.style.fontFamily =
+          IridicTheme.fonts.display ?? IridicTheme.fonts.sans;
+      } else {
+        el.style.fontFamily = IridicTheme.fonts.sans;
+      }
+      (node as any).__lastGeo = null;
+    });
+    const prevFontDispose = node.dispose.bind(node);
+    node.dispose = () => {
+      stopFontEffect();
+      prevFontDispose();
+    };
 
     bindProp(node, options.color, fallbackTextColor, (col) => {
       if ((node as any).__seoSelectable) {
@@ -950,7 +1043,11 @@ function bindTextPainterIfNeeded(
     const color = peekProp(props.color, getDefaultTextColor());
     const size = props.size ?? 12;
     const weight = props.weight ?? 500;
-    const family = props.mono ? IridicTheme.fonts.mono : IridicTheme.fonts.sans;
+    const family = resolveNodeFontFamily(
+      props.fontFamily,
+      props.mono,
+      props.fontRole
+    );
     const align = props.align ?? "left";
     c.save();
     c.fillStyle = color;
@@ -1040,6 +1137,8 @@ export const ui = {
       size,
       weight: props.weight ?? 500,
       mono: props.mono,
+      fontFamily: props.fontFamily,
+      fontRole: props.fontRole,
       align: props.align ?? "left",
       wrap: props.wrap,
       priority: props.seoPriority,
@@ -1061,6 +1160,7 @@ export const ui = {
       size,
       weight: props.weight ?? 700,
       height: props.height ?? 24,
+      fontRole: props.fontRole ?? "display",
       seoTag: props.seoTag ?? defaultHeadingTag,
       selectable: props.selectable ?? true,
       color: props.color ?? defaultCol,
@@ -1099,6 +1199,7 @@ export const ui = {
       size: 9,
       weight: 800,
       mono: true,
+      fontFamily: props.fontFamily,
       align: "center",
       priority: props.seoPriority,
     });
@@ -1113,7 +1214,7 @@ export const ui = {
       const txt = peekProp(props.text, "");
       c.save();
       c.fillStyle = peekProp(autoTextColor, "#000000");
-      c.font = `800 9px ${IridicTheme.fonts.mono}`;
+      c.font = `800 9px ${resolveNodeFontFamily(props.fontFamily, true)}`;
       c.textAlign = "center";
       c.textBaseline = "middle";
       c.fillText(txt, b.x + b.w * 0.5, b.y + b.h * 0.5);
@@ -1169,6 +1270,7 @@ export const ui = {
       size: 10,
       weight: 700,
       mono: true,
+      fontFamily: props.fontFamily,
       align: "center",
       priority: props.seoPriority,
     });
@@ -1180,7 +1282,7 @@ export const ui = {
         const txt = peekProp(props.label ?? props.text, "");
         c.save();
         c.fillStyle = peekProp(props.color, getDefaultTextColor());
-        c.font = `700 10px ${IridicTheme.fonts.mono}`;
+        c.font = `700 10px ${resolveNodeFontFamily(props.fontFamily, true)}`;
         c.textAlign = "center";
         c.textBaseline = "middle";
         c.fillText(txt, b.x + b.w * 0.5, b.y + b.h * 0.5);
@@ -1219,6 +1321,7 @@ export const ui = {
       size: 10,
       weight: 700,
       mono: true,
+      fontFamily: props.fontFamily,
       align: "left",
       priority: props.seoPriority,
       role: "switch",
@@ -1239,7 +1342,7 @@ export const ui = {
       const lbl = peekProp(props.label, "");
       if (lbl) {
         c.fillStyle = accent;
-        c.font = `700 10px ${IridicTheme.fonts.mono}`;
+        c.font = `700 10px ${resolveNodeFontFamily(props.fontFamily, true)}`;
         c.textBaseline = "middle";
         c.fillText(lbl, b.x + 44, b.y + b.h * 0.5);
       }
@@ -1314,7 +1417,7 @@ export const ui = {
     el.style.boxSizing = "border-box";
     el.style.outline = "none";
     el.style.padding = "0 8px";
-    el.style.fontFamily = IridicTheme.fonts.mono;
+    el.style.fontFamily = resolveNodeFontFamily(props.fontFamily, true);
     el.style.fontSize = "11px";
     el.style.backgroundColor = peekProp(props.bg, getDefaultSurfaceColor());
     el.style.color = peekProp(props.color, getDefaultTextColor());
@@ -1334,12 +1437,20 @@ export const ui = {
     });
     node.domElement = el;
 
+    const stopFont = effect(() => {
+      void themeFontVersion.value;
+      const explicit = readProp(props.fontFamily, "");
+      el.style.fontFamily =
+        explicit && explicit.trim() ? explicit : IridicTheme.fonts.mono;
+    });
+
     const stop = effect(() => {
       const v = props.value.value;
       if (el.value !== v) el.value = v;
     });
     const prevDispose = node.dispose.bind(node);
     node.dispose = () => {
+      stopFont();
       stop();
       el.remove();
       prevDispose();
@@ -1526,6 +1637,13 @@ export class IridicApp {
 
   private threeRenderer: THREE.WebGLRenderer | null = null;
   private readonly threeEntries = new Map<number, ActiveThreeEntry>();
+  private readonly beforeFrameHooks = new Set<
+    (dt: number, elapsed: number) => void
+  >();
+  private readonly afterFrameHooks = new Set<
+    (dt: number, elapsed: number) => void
+  >();
+  private readonly pluginCleanups: Array<() => void> = [];
 
   private rootNodes: IridicNode[] = [];
   private hoveredNode: IridicNode | null = null;
@@ -1552,6 +1670,13 @@ export class IridicApp {
 
     if (options.theme) {
       Object.assign(IridicTheme.colors, options.theme);
+    }
+    if (options.fonts) {
+      if (options.fonts.sans) IridicTheme.setFont("sans", options.fonts.sans);
+      if (options.fonts.mono) IridicTheme.setFont("mono", options.fonts.mono);
+      if (options.fonts.display) {
+        IridicTheme.setFont("display", options.fonts.display);
+      }
     }
     this.clearColor = options.clearColor ?? getDefaultSurfaceColor();
 
@@ -1639,6 +1764,78 @@ export class IridicApp {
     this.bindInputListeners();
     this.handleResize();
     window.addEventListener("resize", this.handleResize);
+  }
+
+  /**
+   * Registers a runtime plugin with pre-frame and post-frame lifecycle hooks.
+   */
+  public use(plugin: IridicPlugin): this {
+    const dispose = plugin.setup({
+      onBeforeFrame: (fn) => {
+        this.beforeFrameHooks.add(fn);
+        return () => this.beforeFrameHooks.delete(fn);
+      },
+      onAfterFrame: (fn) => {
+        this.afterFrameHooks.add(fn);
+        return () => this.afterFrameHooks.delete(fn);
+      },
+    });
+    if (typeof dispose === "function") {
+      this.pluginCleanups.push(dispose);
+    }
+    return this;
+  }
+
+  /**
+   * Loads a custom font (.woff2, .ttf, .otf) into `document.fonts` and refreshes
+   * Canvas2D and selectable DOM text metrics immediately.
+   */
+  public async loadFont(
+    family: string,
+    source: string | BufferSource,
+    options?: CustomFontOptions
+  ): Promise<FontFace> {
+    const face = await loadFont(family, source, options);
+    this.refreshFonts();
+    return face;
+  }
+
+  /**
+   * Dynamically loads an external UMD/IIFE JS library and resolves `window[globalName]`.
+   */
+  public loadScript<T = unknown>(
+    url: string,
+    globalName?: string
+  ): Promise<T> {
+    return loadScript<T>(url, globalName);
+  }
+
+  /**
+   * Loads and caches custom assets (`image`, `bitmap`, `text`/WGSL, `json`, `arrayBuffer`, `wasm`).
+   */
+  public loadAsset<K extends AssetKind>(
+    url: string,
+    kind: K,
+    wasmImports?: WebAssembly.Imports
+  ): Promise<AssetKindMap[K]> {
+    return loadAsset(url, kind, wasmImports);
+  }
+
+  /**
+   * Forces selectable DOM text layers to recalculate glyph bounds after custom fonts load.
+   */
+  public refreshFonts(): void {
+    themeFontVersion.update((v) => v + 1);
+    this.seoDirty = true;
+    const clearGeo = (node: IridicNode) => {
+      (node as any).__lastGeo = null;
+      for (const child of node.children) {
+        clearGeo(child);
+      }
+    };
+    for (const root of this.rootNodes) {
+      clearGeo(root);
+    }
   }
 
   public setClearColor(color: string): void {
@@ -1821,6 +2018,18 @@ export class IridicApp {
       activeAppInstance = null;
     }
     this.unmount();
+
+    for (const cleanup of this.pluginCleanups) {
+      try {
+        cleanup();
+      } catch (err) {
+        console.error("[IridicApp] Plugin cleanup error:", err);
+      }
+    }
+    this.pluginCleanups.length = 0;
+    this.beforeFrameHooks.clear();
+    this.afterFrameHooks.clear();
+
     window.removeEventListener("resize", this.handleResize);
     this.threeRenderer?.dispose();
     this.seoLayer.remove();
@@ -2205,6 +2414,11 @@ export class IridicApp {
       const elapsed = (now - this.startTime) / 1000;
       this.lastFrameTime = now;
 
+      // 0. Plugin pre-frame hooks
+      for (const fn of this.beforeFrameHooks) {
+        fn(dt, elapsed);
+      }
+
       const viewW = Math.max(1, window.innerWidth);
       const viewH = Math.max(1, window.innerHeight);
 
@@ -2277,6 +2491,11 @@ export class IridicApp {
       this.renderCanvas2DPlane(elapsed);
       this.syncDomPortals();
       this.syncSelectableDomTree();
+
+      // 5.5. Plugin post-frame hooks
+      for (const fn of this.afterFrameHooks) {
+        fn(dt, elapsed);
+      }
 
       // 6. Telemetry update
       const cpuMs = performance.now() - frameStart;

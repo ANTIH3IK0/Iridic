@@ -1,4 +1,17 @@
 import { packHexColor } from "../bridge/index.js";
+import { signal } from "./signals.js";
+
+export type FontRole = "sans" | "mono" | "display";
+
+const sansFont = signal(
+  'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+);
+const monoFont = signal(
+  '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace'
+);
+const displayFont = signal(
+  'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+);
 
 export type ColorInput = number | string;
 
@@ -49,10 +62,6 @@ export const IridicTheme = {
     textMuted: "#5E6572",
     textInverse: "#050506",
   },
-  fonts: {
-    sans: '"Inter", "SF Pro Display", "Segoe UI", system-ui, -apple-system, sans-serif',
-    mono: '"JetBrains Mono", "SF Mono", "Fira Code", "Cascadia Code", ui-monospace, monospace',
-  },
   radii: {
     none: 0,
     xs: 3,
@@ -60,6 +69,38 @@ export const IridicTheme = {
     md: 10,
     lg: 14,
     pill: 999,
+  },
+  fonts: {
+    get sans() {
+      return sansFont.value;
+    },
+    get mono() {
+      return monoFont.value;
+    },
+    get display() {
+      return displayFont.value;
+    },
+    signals: {
+      sans: sansFont,
+      mono: monoFont,
+      display: displayFont,
+    },
+  },
+
+  setFont(role: FontRole, family: string, fallback?: string): void {
+    const quoted = family.includes(" ") && !family.startsWith('"')
+      ? `"${family}"`
+      : family;
+    const stack =
+      fallback ??
+      (role === "mono"
+        ? "ui-monospace, monospace"
+        : "system-ui, sans-serif");
+    const full = `${quoted}, ${stack}`;
+
+    if (role === "mono") monoFont.set(full);
+    else if (role === "display") displayFont.set(full);
+    else sansFont.set(full);
   },
 } as const;
 

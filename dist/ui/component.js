@@ -2,6 +2,7 @@ import * as THREE from "three";
 import * as IndexMod from "./index.js";
 import { IridicNode } from "./node.js";
 import { computed, effect, signal, untrack, } from "./signals.js";
+import { loadAsset, loadFont, loadScript, useAsyncResource, } from "./assets.js";
 /* ============================================================================
  * INTERNAL SYMBOLS & CONTEXT REGISTRY
  * ========================================================================== */
@@ -323,6 +324,16 @@ class ComponentInstanceController {
                     el.remove();
                 });
                 return portalNode;
+            },
+            // Custom Fonts, External JS Scripts & Typed Assets
+            loadFont(family, source, options) {
+                return useAsyncResource(() => loadFont(family, source, options));
+            },
+            loadAsset(url, kind, wasmImports) {
+                return useAsyncResource(() => loadAsset(url, kind, wasmImports));
+            },
+            loadScript(url, globalName) {
+                return useAsyncResource(() => loadScript(url, globalName));
             },
             // Composable Behavior Mixins
             use(behavior, options) {

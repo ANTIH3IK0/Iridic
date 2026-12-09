@@ -3,6 +3,7 @@ import { IridicKernel } from "../bridge/index.js";
 import * as IndexMod from "./index.js";
 import { IridicNode } from "./node.js";
 import { ReadonlySignal, Signal } from "./signals.js";
+import { useAsyncResource, type AssetKind, type AssetKindMap, type CustomFontOptions } from "./assets.js";
 declare const COMPONENT_DEF_SYM: unique symbol;
 export type IridicSoAViews = IridicKernel["soa"];
 export interface SoANodeConfig {
@@ -127,6 +128,9 @@ export interface ComponentContext<Props = any, SuperHandle = unknown> {
     raycastThree(localX: number, localY: number, objects: THREE.Object3D[], recursive?: boolean): THREE.Intersection[];
     onCanvasDraw(painter: (ctx: CanvasRenderingContext2D, bounds: NodeBounds, timeSeconds: number) => void, target?: IridicNode, layer?: "under" | "over"): void;
     mountDom(elementOrHtml: HTMLElement | string | ((ctx: ComponentContext<Props>) => HTMLElement), options?: DomMountOptions): IridicNode;
+    loadFont(family: string, source: string | BufferSource, options?: CustomFontOptions): ReturnType<typeof useAsyncResource<FontFace>>;
+    loadAsset<K extends AssetKind>(url: string, kind: K, wasmImports?: WebAssembly.Imports): ReturnType<typeof useAsyncResource<AssetKindMap[K]>>;
+    loadScript<T = unknown>(url: string, globalName?: string): ReturnType<typeof useAsyncResource<T>>;
     use<Options, Result>(behavior: BehaviorHook<Options, Result>, options?: Options): Result;
     provide<T>(key: ContextKey<T>, value: T): void;
     inject<T>(key: ContextKey<T>, fallback?: T): T | undefined;

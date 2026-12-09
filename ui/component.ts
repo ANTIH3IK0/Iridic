@@ -13,6 +13,15 @@ import {
   signal,
   untrack,
 } from "./signals.js";
+import {
+  loadAsset,
+  loadFont,
+  loadScript,
+  useAsyncResource,
+  type AssetKind,
+  type AssetKindMap,
+  type CustomFontOptions,
+} from "./assets.js";
 
 /* ============================================================================
  * INTERNAL SYMBOLS & CONTEXT REGISTRY
@@ -240,6 +249,22 @@ export interface ComponentContext<
       | ((ctx: ComponentContext<Props>) => HTMLElement),
     options?: DomMountOptions
   ): IridicNode;
+
+  /* --- Custom Fonts, External JS Scripts & Typed Assets --- */
+  loadFont(
+    family: string,
+    source: string | BufferSource,
+    options?: CustomFontOptions
+  ): ReturnType<typeof useAsyncResource<FontFace>>;
+  loadAsset<K extends AssetKind>(
+    url: string,
+    kind: K,
+    wasmImports?: WebAssembly.Imports
+  ): ReturnType<typeof useAsyncResource<AssetKindMap[K]>>;
+  loadScript<T = unknown>(
+    url: string,
+    globalName?: string
+  ): ReturnType<typeof useAsyncResource<T>>;
 
   /* --- Composable Behaviors & Hierarchical Context DI --- */
   use<Options, Result>(
@@ -702,6 +727,29 @@ class ComponentInstanceController<Props = any> {
         });
 
         return portalNode;
+      },
+
+      // Custom Fonts, External JS Scripts & Typed Assets
+      loadFont(
+        family: string,
+        source: string | BufferSource,
+        options?: CustomFontOptions
+      ) {
+        return useAsyncResource(() => loadFont(family, source, options));
+      },
+
+      loadAsset<K extends AssetKind>(
+        url: string,
+        kind: K,
+        wasmImports?: WebAssembly.Imports
+      ) {
+        return useAsyncResource<AssetKindMap[K]>(() =>
+          loadAsset(url, kind, wasmImports)
+        );
+      },
+
+      loadScript<T = unknown>(url: string, globalName?: string) {
+        return useAsyncResource<T>(() => loadScript<T>(url, globalName));
       },
 
       // Composable Behavior Mixins

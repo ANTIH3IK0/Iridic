@@ -57,3 +57,4 @@ export {
   type WebGPUMountContext,
   type WebGPUMountSpec,
 } from "./component.js";
+export * from "./assets.js";
